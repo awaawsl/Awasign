@@ -1,0 +1,336 @@
+package com.awasign.mobile
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.security.MessageDigest
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
+import kotlin.random.Random
+
+object CheckinEngine {
+    private const val MYS_APP_VERSION = "2.71.1"
+    private const val MYS_SALT_WEB = "jEpJb9rRARU2rXDA9qYbZ3selxkuct9a"
+    private const val MYS_BINDING_URL = "https://api-takumi.mihoyo.com/binding/api/getUserGameRolesByCookie"
+
+    private const val SKLAND_APP_CODE = "4ca99fa6b56cc2ba"
+    private const val SKLAND_OAUTH_GRANT_URL = "https://as.hypergryph.com/user/oauth2/v2/grant"
+    private const val SKLAND_CRED_URL = "https://zonai.skland.com/web/v1/user/auth/generate_cred_by_code"
+    private const val SKLAND_BINDING_URL = "https://zonai.skland.com/api/v1/game/player/binding"
+    private const val SKLAND_ARKNIGHTS_SIGN_URL = "https://zonai.skland.com/api/v1/game/attendance"
+    private const val SKLAND_ENDFIELD_SIGN_URL = "https://zonai.skland.com/api/v1/game/endfield/attendance"
+    private const val SKLAND_UA = "Skland/1.21.0 (com.hypergryph.skland; build:102100065; Android 33; ) Okhttp/4.11.0"
+
+    data class GameDef(val key: String, val name: String, val gameBiz: String, val signGame: String, val actId: String)
+
+    private val MYS_GAMES = listOf(
+        GameDef("genshin", "原神", "hk4e_cn", "hk4e", "e202311201442471"),
+        GameDef("starrail", "崩坏：星穹铁道", "hkrpg_cn", "hkrpg", "e202304121516551"),
+        GameDef("zzz", "绝区零", "nap_cn", "zzz", "e202406242138391"),
+        GameDef("bh3", "崩坏3", "bh3_cn", "bh3", "e202306201626331"),
+        GameDef("nxx", "未定事件簿", "nxx_cn", "nxx", "e202202251749321"),
+        GameDef("bh2", "崩坏学园2", "bh2_cn", "bh2", "e202203291431091")
+    )
+
+    private fun md5Hex(input: String): String {
+        val md = MessageDigest.getInstance("MD5")
+        return md.digest(input.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+    }
+
+    private fun hmacSha256Hex(key: String, msg: String): String {
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(key.toByteArray(Charsets.UTF_8), "HmacSHA256"))
+        return mac.doFinal(msg.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+    }
+
+    private fun makeMysDs(): String {
+        val t = (System.currentTimeMillis() / 1000L).toString()
+        val chars = "abcdefghijklmnopqrstuvwxyz0123456789"
+        val r = (1..6).map { chars[Random.nextInt(chars.length)] }.joinToString("")
+        val c = md5Hex("salt=$MYS_SALT_WEB&t=$t&r=$r")
+        return "$t,$r,$c"
+    }
+
+    private fun httpJson(method: String, urlStr: String, headers: Map<String, String>, body: String? = null): JSONObject {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            requestMethod = method
+            connectTimeout = 15000
+            readTimeout = 20000
+            doInput = true
+            headers.forEach { (k, v) -> setRequestProperty(k, v) }
+            if (body != null) {
+                doOutput = true
+                if (!headers.keys.any { it.equals("Content-Type", true) }) {
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                }
+                outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            }
+        }
+        val stream = if (conn.responseCode in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+        val txt = BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { it.readText() }
+        conn.disconnect()
+        return try { JSONObject(txt) } catch (_: Exception) { JSONObject().put("raw", txt) }
+    }
+
+    private fun nowTime(): String = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+
+    fun runAll(
+        target: String,
+        cfg: JSONObject,
+        onStep: (String) -> Unit,
+        onLog: (String) -> Unit
+    ): Pair<String, JSONArray> {
+        val results = JSONArray()
+        onLog("[${nowTime()}] 开始执行签到任务（模式：$target）")
+
+        if ((target == "all" || target == "mys") && cfg.optJSONObject("mihoyo")?.optBoolean("enabled", true) == true) {
+            val accs = cfg.optJSONObject("mihoyo")?.optJSONArray("accounts") ?: JSONArray()
+            if (accs.length() == 0) onLog("[${nowTime()}] [米游社] 尚未配置账号，跳过")
+            for (i in 0 until accs.length()) {
+                val acc = accs.optJSONObject(i) ?: continue
+                val name = acc.optString("name", "米游社账号")
+                val cookie = acc.optString("cookie", "").trim()
+                if (cookie.isEmpty()) continue
+                onStep("正在签到米游社：$name...")
+                onLog("[${nowTime()}] [米游社] 开始签到：$name")
+                runMiyousheAccount(name, cookie, results, onLog)
+            }
+        }
+
+        if ((target == "all" || target == "skland") && cfg.optJSONObject("skland")?.optBoolean("enabled", true) == true) {
+            val accs = cfg.optJSONObject("skland")?.optJSONArray("accounts") ?: JSONArray()
+            if (accs.length() == 0) onLog("[${nowTime()}] [森空岛] 尚未配置账号，跳过")
+            for (i in 0 until accs.length()) {
+                val acc = accs.optJSONObject(i) ?: continue
+                val name = acc.optString("name", "森空岛账号")
+                val token = extractSklandToken(acc.optString("token", ""))
+                if (token.isEmpty()) continue
+                onStep("正在签到森空岛：$name...")
+                onLog("[${nowTime()}] [森空岛] 开始签到：$name")
+                runSklandAccount(name, token, results, onLog)
+            }
+        }
+
+        var okCnt = 0; var alreadyCnt = 0; var failCnt = 0
+        val summaryLines = mutableListOf<String>()
+        for (i in 0 until results.length()) {
+            val r = results.getJSONObject(i)
+            when (r.optString("status")) {
+                "ok" -> okCnt++
+                "already" -> alreadyCnt++
+                else -> failCnt++
+            }
+            summaryLines.add("${r.optString("game")} (${r.optString("account")}): ${r.optString("detail")}")
+        }
+        val title = if (results.length() == 0) {
+            "未检测到有效账号，请先在「账号」页添加"
+        } else {
+            "签到完成：成功 $okCnt · 已签 $alreadyCnt · 失败 $failCnt"
+        }
+        if (results.length() > 0) {
+            sendNotifications(cfg.optJSONObject("notify"), title, summaryLines.joinToString("\n"), onLog)
+        }
+        return Pair(title, results)
+    }
+
+    private fun runMiyousheAccount(name: String, cookie: String, out: JSONArray, onLog: (String) -> Unit) {
+        val baseHeaders = mapOf(
+            "Cookie" to cookie,
+            "User-Agent" to "Mozilla/5.0 (Linux; Android 13; Mobile) miHoYoBBS/$MYS_APP_VERSION",
+            "Referer" to "https://act.mihoyo.com/",
+            "Origin" to "https://act.mihoyo.com",
+            "x-rpc-app_version" to MYS_APP_VERSION,
+            "x-rpc-client_type" to "5"
+        )
+        try {
+            val bindResp = httpJson("GET", MYS_BINDING_URL, baseHeaders)
+            if (bindResp.optInt("retcode", -1) != 0) {
+                val msg = bindResp.optString("message", "Cookie 可能已失效")
+                addResult(out, "米游社", "角色绑定", name, "failed", msg, onLog)
+                return
+            }
+            val list = bindResp.optJSONObject("data")?.optJSONArray("list") ?: JSONArray()
+            if (list.length() == 0) {
+                addResult(out, "米游社", "全部游戏", name, "failed", "未找到绑定的国服游戏角色", onLog)
+                return
+            }
+            for (i in 0 until list.length()) {
+                val role = list.optJSONObject(i) ?: continue
+                val biz = role.optString("game_biz")
+                val g = MYS_GAMES.firstOrNull { it.gameBiz == biz } ?: continue
+                val uid = role.optString("game_uid")
+                val region = role.optString("region")
+                val nick = role.optString("nickname", uid)
+                val signHeaders = baseHeaders + mapOf(
+                    "DS" to makeMysDs(),
+                    "x-rpc-signgame" to g.signGame
+                )
+                val signUrl = "https://api-takumi.mihoyo.com/event/luna/${g.signGame}/sign"
+                val payload = JSONObject()
+                    .put("act_id", g.actId)
+                    .put("region", region)
+                    .put("uid", uid)
+                    .put("lang", "zh-cn")
+                    .toString()
+                val resp = httpJson("POST", signUrl, signHeaders, payload)
+                val code = resp.optInt("retcode", -1)
+                val msg = resp.optString("message", "")
+                when {
+                    code == 0 -> addResult(out, "米游社", g.name, "$name($nick)", "ok", "签到成功", onLog)
+                    code == -5003 -> addResult(out, "米游社", g.name, "$name($nick)", "already", "今日已签到", onLog)
+                    else -> addResult(out, "米游社", g.name, "$name($nick)", "failed", "错误($code): $msg", onLog)
+                }
+            }
+        } catch (e: Exception) {
+            addResult(out, "米游社", "全部游戏", name, "failed", "异常: ${e.message}", onLog)
+        }
+    }
+
+    private fun extractSklandToken(raw: String): String {
+        val t = raw.trim()
+        if (t.startsWith("{")) {
+            try {
+                val c = JSONObject(t).optJSONObject("data")?.optString("content", "") ?: ""
+                if (c.isNotEmpty()) return c.trim()
+            } catch (_: Exception) {}
+        }
+        return t
+    }
+
+    private fun sklandSignHeaders(cred: String, signToken: String, path: String, bodyOrQuery: String, did: String): Map<String, String> {
+        val ts = (System.currentTimeMillis() / 1000L - 2L).toString()
+        val headerCa = """{"platform":"1","timestamp":"$ts","dId":"$did","vName":"1.0.0"}"""
+        val raw = "$path$bodyOrQuery$ts$headerCa"
+        val sign = md5Hex(hmacSha256Hex(signToken, raw))
+        return mapOf(
+            "User-Agent" to SKLAND_UA,
+            "cred" to cred,
+            "platform" to "1",
+            "timestamp" to ts,
+            "dId" to did,
+            "vName" to "1.0.0",
+            "sign" to sign
+        )
+    }
+
+    private fun runSklandAccount(name: String, token: String, out: JSONArray, onLog: (String) -> Unit) {
+        try {
+            val did = UUID.randomUUID().toString()
+            val grantResp = httpJson(
+                "POST",
+                SKLAND_OAUTH_GRANT_URL,
+                mapOf("User-Agent" to SKLAND_UA),
+                JSONObject().put("appCode", SKLAND_APP_CODE).put("token", token).put("type", 0).toString()
+            )
+            if (grantResp.optInt("status", -1) != 0) {
+                addResult(out, "森空岛", "OAuth2", name, "failed", grantResp.optString("msg", "Token 可能已失效"), onLog)
+                return
+            }
+            val code = grantResp.optJSONObject("data")?.optString("code", "") ?: ""
+            val credResp = httpJson(
+                "POST",
+                SKLAND_CRED_URL,
+                mapOf("User-Agent" to SKLAND_UA),
+                JSONObject().put("code", code).put("kind", 1).toString()
+            )
+            if (credResp.optInt("code", -1) != 0) {
+                addResult(out, "森空岛", "鉴权", name, "failed", credResp.optString("message", "换取 cred 失败"), onLog)
+                return
+            }
+            val credData = credResp.getJSONObject("data")
+            val cred = credData.getString("cred")
+            val signToken = credData.getString("token")
+
+            val bindHeaders = sklandSignHeaders(cred, signToken, "/api/v1/game/player/binding", "", did)
+            val bindResp = httpJson("GET", SKLAND_BINDING_URL, bindHeaders)
+            val apps = bindResp.optJSONObject("data")?.optJSONArray("list") ?: JSONArray()
+            if (apps.length() == 0) {
+                addResult(out, "森空岛", "绑定角色", name, "failed", "未找到绑定的游戏角色", onLog)
+                return
+            }
+            for (i in 0 until apps.length()) {
+                val app = apps.optJSONObject(i) ?: continue
+                val appCode = app.optString("appCode")
+                val binds = app.optJSONArray("bindingList") ?: continue
+                for (j in 0 until binds.length()) {
+                    val b = binds.optJSONObject(j) ?: continue
+                    val uid = b.optString("uid")
+                    val gameId = b.optString("gameId", "1")
+                    val nick = b.optString("nickName", uid)
+                    if (appCode == "arknights") {
+                        val body = JSONObject().put("gameId", gameId).put("uid", uid).toString()
+                        val h = sklandSignHeaders(cred, signToken, "/api/v1/game/attendance", body, did)
+                        val r = httpJson("POST", SKLAND_ARKNIGHTS_SIGN_URL, h, body)
+                        val rc = r.optInt("code", -1)
+                        val msg = r.optString("message", "")
+                        when {
+                            rc == 0 -> addResult(out, "森空岛", "明日方舟", "$name($nick)", "ok", "签到成功", onLog)
+                            msg.contains("请勿重复") || msg.contains("已签到") ->
+                                addResult(out, "森空岛", "明日方舟", "$name($nick)", "already", "今日已签到", onLog)
+                            else -> addResult(out, "森空岛", "明日方舟", "$name($nick)", "failed", "错误($rc): $msg", onLog)
+                        }
+                    } else if (appCode == "endfield") {
+                        val body = JSONObject().put("gameId", gameId).put("uid", uid).toString()
+                        val h = sklandSignHeaders(cred, signToken, "/api/v1/game/endfield/attendance", body, did)
+                        val r = httpJson("POST", SKLAND_ENDFIELD_SIGN_URL, h, body)
+                        val rc = r.optInt("code", -1)
+                        val msg = r.optString("message", "")
+                        when {
+                            rc == 0 -> addResult(out, "森空岛", "明日方舟：终末地", "$name($nick)", "ok", "签到成功", onLog)
+                            msg.contains("请勿重复") || msg.contains("已签到") ->
+                                addResult(out, "森空岛", "明日方舟：终末地", "$name($nick)", "already", "今日已签到", onLog)
+                            else -> addResult(out, "森空岛", "明日方舟：终末地", "$name($nick)", "failed", "错误($rc): $msg", onLog)
+                        }
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            addResult(out, "森空岛", "全部游戏", name, "failed", "异常: ${e.message}", onLog)
+        }
+    }
+
+    private fun addResult(out: JSONArray, plat: String, game: String, acc: String, st: String, detail: String, onLog: (String) -> Unit) {
+        out.put(JSONObject().put("platform", plat).put("game", game).put("account", acc).put("status", st).put("detail", detail))
+        onLog("[${nowTime()}] [$plat][$game] $acc -> $detail")
+    }
+
+    private fun sendNotifications(notify: JSONObject?, title: String, body: String, onLog: (String) -> Unit) {
+        if (notify == null) return
+        try {
+            val sc = notify.optString("serverchan_key", "").trim()
+            if (sc.isNotEmpty()) {
+                val form = "title=${URLEncoder.encode(title, "UTF-8")}&desp=${URLEncoder.encode(body, "UTF-8")}"
+                httpJson("POST", "https://sctapi.ftqq.com/$sc.send", mapOf("Content-Type" to "application/x-www-form-urlencoded"), form)
+                onLog("[${nowTime()}] [推送] Server酱已发送")
+            }
+            val pp = notify.optString("pushplus_token", "").trim()
+            if (pp.isNotEmpty()) {
+                val p = JSONObject().put("token", pp).put("title", title).put("content", body).toString()
+                httpJson("POST", "https://www.pushplus.plus/send", emptyMap(), p)
+                onLog("[${nowTime()}] [推送] PushPlus 已发送")
+            }
+            val bark = notify.optString("bark_url", "").trim().trimEnd('/')
+            if (bark.isNotEmpty()) {
+                val u = "$bark/${URLEncoder.encode(title, "UTF-8")}/${URLEncoder.encode(body, "UTF-8")}"
+                httpJson("GET", u, emptyMap())
+                onLog("[${nowTime()}] [推送] Bark 已发送")
+            }
+            val wh = notify.optString("webhook_url", "").trim()
+            if (wh.isNotEmpty()) {
+                val p = JSONObject().put("title", title).put("content", body).toString()
+                httpJson("POST", wh, emptyMap(), p)
+                onLog("[${nowTime()}] [推送] Webhook 已发送")
+            }
+        } catch (e: Exception) {
+            onLog("[${nowTime()}] [推送] 发送异常: ${e.message}")
+        }
+    }
+}

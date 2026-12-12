@@ -1,0 +1,47 @@
+{
+  "mihoyo": {
+    "enabled": true,
+    "games": [
+      "genshin",
+      "starrail",
+      "zzz",
+      "bh3",
+      "nxx"
+    ],
+    "act_id_overrides": {},
+    "accounts": [
+      {
+        "name": "米游社主号",
+        "cookie": "在此粘贴你的米游社 Cookie（包含 cookie_token_v2 / account_id_v2 等字段）"
+      }
+    ]
+  },
+  "skland": {
+    "enabled": true,
+    "games": [
+      "arknights",
+      "endfield"
+    ],
+    "accounts": [
+      {
+        "name": "森空岛主号",
+        "token": "在此粘贴鹰角通行证 token（或直接粘贴 /account/info/hg 页面完整 JSON）"
+      }
+    ]
+  },
+  "notify": {
+    "serverchan_key": "",
+    "pushplus_token": "",
+    "bark_url": "",
+    "webhook_url": ""
+  },
+  "ui": {
+    "language": "zh-CN",
+    "nickname": "旅人",
+    "width": 1120,
+    "height": 740,
+    "scale": 100,
+    "theme": "dark",
+    "auto_checkin_on_start": false
+  }
+}
