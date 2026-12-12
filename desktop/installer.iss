@@ -34,7 +34,7 @@ Source: "dist\AwaSign.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "dist\auto_checkin.exe"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "app_icon.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "app_icon.png"; DestDir: "{app}"; Flags: ignoreversion
-Source: "README.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\app_icon.ico"
