@@ -545,6 +545,7 @@ class SklandClient:
         method: str,
         body_str: str = "",
         platform: str = "1",
+        did: Optional[str] = None,
         extra_headers: Optional[Dict[str, str]] = None,
     ) -> Dict[str, str]:
         parsed = urllib.parse.urlparse(url)
@@ -554,7 +555,7 @@ class SklandClient:
             path=parsed.path,
             body_or_query=payload,
             platform=platform,
-            did=self.did,
+            did=self.did if did is None else did,
         )
         headers = {
             "User-Agent": self.BASE_HEADERS["User-Agent"],
@@ -616,7 +617,7 @@ class SklandClient:
         uid = str(character.get("uid", ""))
         nickname = character.get("nickName") or character.get("nickname") or "博士"
         channel = character.get("channelName", "官服")
-        game_id = str(character.get("gameId") or character.get("channelMasterId") or "1")
+        game_id = str(character.get("channelMasterId") or character.get("gameId") or "1")
         role_label = f"{nickname} / {channel} / {mask_uid(uid)}"
 
         body_obj = {"gameId": game_id, "uid": uid}
@@ -638,7 +639,7 @@ class SklandClient:
                 award_items.append(f"{name} x{count}")
             detail = "获得奖励：" + "、".join(award_items) if award_items else "签到成功"
             return CheckinResult("森空岛", self.account_name, "明日方舟", role_label, "成功", detail)
-        if code == 10001 or "重复签到" in msg or "已签到" in msg:
+        if "重复" in msg or "已签到" in msg:
             return CheckinResult(
                 "森空岛", self.account_name, "明日方舟", role_label, "已签到", msg or "今日已完成签到"
             )
@@ -659,6 +660,7 @@ class SklandClient:
             "POST",
             body_str="",
             platform="3",
+            did="",
             extra_headers={"sk-game-role": f"3_{role_id}_{server_id}"},
         )
         resp = http_json("POST", SKLAND_ENDFIELD_SIGN_URL, headers=headers, raw_body="")
@@ -669,7 +671,7 @@ class SklandClient:
             awards = resp.get("data", {}).get("awardIds", []) or resp.get("data", {}).get("awards", [])
             detail = f"签到成功（领取 {len(awards)} 项奖励）" if awards else "签到成功"
             return CheckinResult("森空岛", self.account_name, "明日方舟：终末地", role_label, "成功", detail)
-        if code == 10001 or "重复签到" in msg or "已签到" in msg:
+        if "重复" in msg or "已签到" in msg:
             return CheckinResult(
                 "森空岛",
                 self.account_name,

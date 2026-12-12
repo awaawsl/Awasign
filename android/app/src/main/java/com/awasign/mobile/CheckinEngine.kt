@@ -205,20 +205,28 @@ object CheckinEngine {
         return t
     }
 
-    private fun sklandSignHeaders(cred: String, signToken: String, path: String, bodyOrQuery: String, did: String): Map<String, String> {
+    private fun sklandSignHeaders(
+        cred: String,
+        signToken: String,
+        path: String,
+        bodyOrQuery: String,
+        did: String,
+        platform: String = "1",
+        extraHeaders: Map<String, String> = emptyMap()
+    ): Map<String, String> {
         val ts = (System.currentTimeMillis() / 1000L - 2L).toString()
-        val headerCa = """{"platform":"1","timestamp":"$ts","dId":"$did","vName":"1.0.0"}"""
+        val headerCa = """{"platform":"$platform","timestamp":"$ts","dId":"$did","vName":"1.0.0"}"""
         val raw = "$path$bodyOrQuery$ts$headerCa"
         val sign = md5Hex(hmacSha256Hex(signToken, raw))
         return mapOf(
             "User-Agent" to SKLAND_UA,
             "cred" to cred,
-            "platform" to "1",
+            "platform" to platform,
             "timestamp" to ts,
             "dId" to did,
             "vName" to "1.0.0",
             "sign" to sign
-        )
+        ) + extraHeaders
     }
 
     private fun runSklandAccount(name: String, token: String, out: JSONArray, onLog: (String) -> Unit) {
@@ -263,8 +271,8 @@ object CheckinEngine {
                 for (j in 0 until binds.length()) {
                     val b = binds.optJSONObject(j) ?: continue
                     val uid = b.optString("uid")
-                    val gameId = b.optString("gameId", "1")
-                    val nick = b.optString("nickName", uid)
+                    val gameId = b.optString("channelMasterId").ifEmpty { b.optString("gameId").ifEmpty { "1" } }
+                    val nick = b.optString("nickName").ifEmpty { uid }
                     if (appCode == "arknights") {
                         val body = JSONObject().put("gameId", gameId).put("uid", uid).toString()
                         val h = sklandSignHeaders(cred, signToken, "/api/v1/game/attendance", body, did)
@@ -273,21 +281,42 @@ object CheckinEngine {
                         val msg = r.optString("message", "")
                         when {
                             rc == 0 -> addResult(out, "森空岛", "明日方舟", "$name($nick)", "ok", "签到成功", onLog)
-                            msg.contains("请勿重复") || msg.contains("已签到") ->
+                            msg.contains("重复") || msg.contains("已签到") ->
                                 addResult(out, "森空岛", "明日方舟", "$name($nick)", "already", "今日已签到", onLog)
                             else -> addResult(out, "森空岛", "明日方舟", "$name($nick)", "failed", "错误($rc): $msg", onLog)
                         }
                     } else if (appCode == "endfield") {
-                        val body = JSONObject().put("gameId", gameId).put("uid", uid).toString()
-                        val h = sklandSignHeaders(cred, signToken, "/api/v1/game/endfield/attendance", body, did)
-                        val r = httpJson("POST", SKLAND_ENDFIELD_SIGN_URL, h, body)
-                        val rc = r.optInt("code", -1)
-                        val msg = r.optString("message", "")
-                        when {
-                            rc == 0 -> addResult(out, "森空岛", "明日方舟：终末地", "$name($nick)", "ok", "签到成功", onLog)
-                            msg.contains("请勿重复") || msg.contains("已签到") ->
-                                addResult(out, "森空岛", "明日方舟：终末地", "$name($nick)", "already", "今日已签到", onLog)
-                            else -> addResult(out, "森空岛", "明日方舟：终末地", "$name($nick)", "failed", "错误($rc): $msg", onLog)
+                        val subRoles = b.optJSONArray("roles")
+                        val roleList = mutableListOf<JSONObject>()
+                        if (subRoles != null && subRoles.length() > 0) {
+                            for (k in 0 until subRoles.length()) {
+                                subRoles.optJSONObject(k)?.let { roleList.add(it) }
+                            }
+                        } else {
+                            roleList.add(b)
+                        }
+                        for (roleObj in roleList) {
+                            val roleId = roleObj.optString("roleId").ifEmpty { uid }
+                            val serverId = roleObj.optString("serverId").ifEmpty { b.optString("channelMasterId").ifEmpty { "1" } }
+                            val rNick = roleObj.optString("nickname").ifEmpty { roleObj.optString("nickName").ifEmpty { nick } }
+                            val h = sklandSignHeaders(
+                                cred,
+                                signToken,
+                                "/api/v1/game/endfield/attendance",
+                                "",
+                                "",
+                                platform = "3",
+                                extraHeaders = mapOf("sk-game-role" to "3_${roleId}_${serverId}")
+                            )
+                            val r = httpJson("POST", SKLAND_ENDFIELD_SIGN_URL, h, "")
+                            val rc = r.optInt("code", -1)
+                            val msg = r.optString("message", "")
+                            when {
+                                rc == 0 -> addResult(out, "森空岛", "明日方舟：终末地", "$name($rNick)", "ok", "签到成功", onLog)
+                                msg.contains("重复") || msg.contains("已签到") ->
+                                    addResult(out, "森空岛", "明日方舟：终末地", "$name($rNick)", "already", "今日已签到", onLog)
+                                else -> addResult(out, "森空岛", "明日方舟：终末地", "$name($rNick)", "failed", "错误($rc): $msg", onLog)
+                            }
                         }
                     }
                 }
