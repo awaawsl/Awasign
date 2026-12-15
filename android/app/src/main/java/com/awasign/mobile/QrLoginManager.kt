@@ -11,6 +11,8 @@ import java.util.concurrent.ConcurrentHashMap
 
 object QrLoginManager {
     private const val MYS_APP_VERSION = "2.71.1"
+    private const val PASSPORT_QR_CREATE_URL = "https://passport-api.miyoushe.com/account/ma-cn-passport/app/createQRLogin"
+    private const val PASSPORT_QR_QUERY_URL = "https://passport-api.miyoushe.com/account/ma-cn-passport/app/queryQRLoginStatus"
     private const val QR_FETCH_URL = "https://hk4e-sdk.mihoyo.com/hk4e_cn/combo/panda/qrcode/fetch"
     private const val QR_QUERY_URL = "https://hk4e-sdk.mihoyo.com/hk4e_cn/combo/panda/qrcode/query"
     private const val TOKEN_BY_GAME_TOKEN_URL = "https://api-takumi.mihoyo.com/account/ma-cn-session/app/getTokenByGameToken"
@@ -18,7 +20,7 @@ object QrLoginManager {
     private const val COOKIE_BY_GAME_TOKEN_URL = "https://api-takumi.mihoyo.com/auth/api/getCookieAccountInfoByGameToken"
     private const val LTOKEN_BY_STOKEN_URL = "https://passport-api.mihoyo.com/account/auth/api/getLTokenBySToken"
 
-    private data class QrSession(val device: String, val ticket: String)
+    private data class QrSession(val mode: String, val device: String, val ticket: String)
     private val sessions = ConcurrentHashMap<String, QrSession>()
 
     // -------------------------------------------------------------------------
@@ -323,27 +325,67 @@ object QrLoginManager {
         return try { JSONObject(txt) } catch (_: Exception) { JSONObject().put("raw", txt) }
     }
 
+    private fun passportHeaders(deviceId: String): Map<String, String> = mapOf(
+        "x-rpc-app_id" to "bll8iq97cem8",
+        "x-rpc-client_type" to "2",
+        "x-rpc-app_version" to MYS_APP_VERSION,
+        "x-rpc-sys_version" to "13",
+        "x-rpc-device_id" to deviceId,
+        "x-rpc-device_name" to "Xiaomi Mi 13",
+        "x-rpc-device_model" to "Mi 13",
+        "User-Agent" to "okhttp/4.9.3",
+        "Content-Type" to "application/json",
+        "Accept" to "application/json"
+    )
+
     fun createMysQr(): JSONObject {
         return try {
             val sid = UUID.randomUUID().toString().replace("-", "")
-            val device = UUID.randomUUID().toString().replace("-", "")
+            val device = UUID.randomUUID().toString()
+
+            // 1) 优先使用米游社官方 Passport App 扫码接口（直接下发 SToken，避免旧 hk4e-sdk 触发风控）
+            try {
+                val pResp = httpJson("POST", PASSPORT_QR_CREATE_URL, passportHeaders(device), "{}")
+                if (pResp.optInt("retcode", -1) == 0) {
+                    val data = pResp.optJSONObject("data")
+                    val qrUrl = data?.optString("url", "") ?: ""
+                    var ticket = data?.optString("ticket", "") ?: ""
+                    if (ticket.isEmpty() && qrUrl.isNotEmpty()) {
+                        ticket = Regex("[?&]ticket=([^&]+)").find(qrUrl)?.groupValues?.get(1) ?: ""
+                    }
+                    if (qrUrl.isNotEmpty() && ticket.isNotEmpty()) {
+                        sessions[sid] = QrSession("passport_app", device, ticket)
+                        return JSONObject()
+                            .put("ok", true)
+                            .put("session_id", sid)
+                            .put("qr_svg", encodeQrSvg(qrUrl))
+                            .put("qr_url", qrUrl)
+                    }
+                }
+            } catch (_: Exception) {}
+
+            // 2) 备用通道：hk4e-sdk
             val payload = JSONObject().put("app_id", "4").put("device", device).toString()
             val resp = httpJson(
                 "POST",
                 QR_FETCH_URL,
-                mapOf("Content-Type" to "application/json", "Accept" to "application/json"),
+                mapOf(
+                    "Content-Type" to "application/json",
+                    "Accept" to "application/json",
+                    "User-Agent" to "okhttp/4.9.3",
+                    "x-rpc-device_id" to device
+                ),
                 payload
             )
             if (resp.optInt("retcode", -1) != 0) {
                 return JSONObject().put("ok", false).put("message", resp.optString("message", "获取米游社二维码失败"))
             }
             val qrUrl = resp.optJSONObject("data")?.optString("url", "") ?: ""
-            val ticketMatch = Regex("[?&]ticket=([^&]+)").find(qrUrl)
-            val ticket = ticketMatch?.groupValues?.get(1) ?: ""
+            val ticket = Regex("[?&]ticket=([^&]+)").find(qrUrl)?.groupValues?.get(1) ?: ""
             if (ticket.isEmpty()) {
                 return JSONObject().put("ok", false).put("message", "未获取到米游社登录 ticket")
             }
-            sessions[sid] = QrSession(device, ticket)
+            sessions[sid] = QrSession("hk4e", device, ticket)
             JSONObject()
                 .put("ok", true)
                 .put("session_id", sid)
@@ -354,10 +396,104 @@ object QrLoginManager {
         }
     }
 
+    private fun finishMysStokenLogin(
+        sid: String,
+        aid: String,
+        mid: String,
+        stoken: String,
+        uid: String = "",
+        gameToken: String = ""
+    ): JSONObject {
+        val stCookie = "stuid=$aid; stoken=$stoken; mid=$mid"
+        val stHeaders = mapOf(
+            "Cookie" to stCookie,
+            "x-rpc-app_id" to "bll8iq97cem8",
+            "x-rpc-client_type" to "4",
+            "x-rpc-app_version" to MYS_APP_VERSION,
+            "User-Agent" to "okhttp/4.9.3"
+        )
+        var cookieToken = ""
+        try {
+            val ctResp = httpJson("GET", COOKIE_BY_STOKEN_URL, stHeaders)
+            if (ctResp.optInt("retcode", -1) == 0) {
+                cookieToken = ctResp.optJSONObject("data")?.optString("cookie_token", "") ?: ""
+            }
+        } catch (_: Exception) {}
+
+        if (cookieToken.isEmpty() && uid.isNotEmpty() && gameToken.isNotEmpty()) {
+            try {
+                val fbUrl = "$COOKIE_BY_GAME_TOKEN_URL?account_id=${URLEncoder.encode(uid, "UTF-8")}&game_token=${URLEncoder.encode(gameToken, "UTF-8")}"
+                val fbResp = httpJson("GET", fbUrl, mapOf("User-Agent" to "okhttp/4.9.3"))
+                if (fbResp.optInt("retcode", -1) == 0) {
+                    cookieToken = fbResp.optJSONObject("data")?.optString("cookie_token", "") ?: ""
+                }
+            } catch (_: Exception) {}
+        }
+
+        var ltoken = ""
+        try {
+            val ltResp = httpJson("GET", LTOKEN_BY_STOKEN_URL, stHeaders)
+            ltoken = ltResp.optJSONObject("data")?.optString("ltoken", "") ?: ""
+        } catch (_: Exception) {}
+
+        val parts = mutableListOf("account_id_v2=$aid", "account_mid_v2=$mid")
+        if (cookieToken.isNotEmpty()) parts.add("cookie_token_v2=$cookieToken")
+        if (ltoken.isNotEmpty()) parts.add("ltoken_v2=$ltoken")
+        parts.add("ltmid_v2=$mid")
+        parts.add("ltuid_v2=$aid")
+        parts.add("stuid=$aid")
+        parts.add("stoken=$stoken")
+        parts.add("mid=$mid")
+
+        sessions.remove(sid)
+        return JSONObject()
+            .put("status", "confirmed")
+            .put("aid", aid)
+            .put("cookie", parts.joinToString("; "))
+    }
+
     fun pollMysQr(sid: String): JSONObject {
         val sess = sessions[sid]
             ?: return JSONObject().put("status", "expired").put("message", "二维码会话已失效，请刷新")
         return try {
+            if (sess.mode == "passport_app") {
+                val payload = JSONObject().put("ticket", sess.ticket).toString()
+                val resp = httpJson("POST", PASSPORT_QR_QUERY_URL, passportHeaders(sess.device), payload)
+                val rc = resp.optInt("retcode", -1)
+                if (rc != 0) {
+                    sessions.remove(sid)
+                    return JSONObject().put("status", "expired").put("message", resp.optString("message", "二维码已过期($rc)"))
+                }
+                val data = resp.optJSONObject("data") ?: JSONObject()
+                return when (val stat = data.optString("status", "")) {
+                    "Created", "Init" -> JSONObject().put("status", "waiting")
+                    "Scanned" -> JSONObject().put("status", "scanned")
+                    "Confirmed" -> {
+                        val tokens = data.optJSONArray("tokens")
+                        var stoken = ""
+                        if (tokens != null) {
+                            for (i in 0 until tokens.length()) {
+                                val tk = tokens.optJSONObject(i) ?: continue
+                                val tVal = tk.optString("token", "").trim()
+                                if (tVal.isNotEmpty() && (tk.optInt("token_type", 0) == 1 || stoken.isEmpty())) {
+                                    stoken = tVal
+                                }
+                            }
+                        }
+                        val userInfo = data.optJSONObject("user_info") ?: JSONObject()
+                        val aid = userInfo.optString("aid", "")
+                        val mid = userInfo.optString("mid", "")
+                        if (stoken.isEmpty() || aid.isEmpty()) {
+                            sessions.remove(sid)
+                            return JSONObject().put("status", "expired").put("message", "扫码成功但未返回 SToken，请刷新重试")
+                        }
+                        finishMysStokenLogin(sid, aid, mid, stoken)
+                    }
+                    else -> JSONObject().put("status", "expired").put("message", "未知状态: $stat")
+                }
+            }
+
+            // 备用通道：hk4e-sdk
             val payload = JSONObject()
                 .put("app_id", "4")
                 .put("device", sess.device)
@@ -366,7 +502,12 @@ object QrLoginManager {
             val resp = httpJson(
                 "POST",
                 QR_QUERY_URL,
-                mapOf("Content-Type" to "application/json", "Accept" to "application/json"),
+                mapOf(
+                    "Content-Type" to "application/json",
+                    "Accept" to "application/json",
+                    "User-Agent" to "okhttp/4.9.3",
+                    "x-rpc-device_id" to sess.device
+                ),
                 payload
             )
             if (resp.optInt("retcode", -1) != 0) {
@@ -383,7 +524,6 @@ object QrLoginManager {
                     val uid = rawObj.optString("uid", "")
                     val gameToken = rawObj.optString("token", "")
 
-                    // 1) game_token -> stoken
                     val stBody = JSONObject()
                         .put("account_id", uid.toLongOrNull() ?: 0L)
                         .put("game_token", gameToken)
@@ -391,7 +531,11 @@ object QrLoginManager {
                     val stResp = httpJson(
                         "POST",
                         TOKEN_BY_GAME_TOKEN_URL,
-                        mapOf("x-rpc-app_id" to "bll8iq97cem8", "Content-Type" to "application/json"),
+                        mapOf(
+                            "x-rpc-app_id" to "bll8iq97cem8",
+                            "Content-Type" to "application/json",
+                            "User-Agent" to "okhttp/4.9.3"
+                        ),
                         stBody
                     )
                     if (stResp.optInt("retcode", -1) != 0) {
@@ -402,44 +546,7 @@ object QrLoginManager {
                     val userInfo = stData.getJSONObject("user_info")
                     val aid = userInfo.getString("aid")
                     val mid = userInfo.getString("mid")
-
-                    // 2) stoken -> cookie_token & ltoken
-                    val stCookie = "stuid=$aid; stoken=$stoken; mid=$mid"
-                    val stHeaders = mapOf(
-                        "Cookie" to stCookie,
-                        "x-rpc-app_id" to "bll8iq97cem8",
-                        "x-rpc-client_type" to "4",
-                        "x-rpc-app_version" to MYS_APP_VERSION,
-                        "User-Agent" to "okhttp/4.9.3"
-                    )
-                    var cookieToken = ""
-                    val ctResp = httpJson("GET", COOKIE_BY_STOKEN_URL, stHeaders)
-                    if (ctResp.optInt("retcode", -1) == 0) {
-                        cookieToken = ctResp.optJSONObject("data")?.optString("cookie_token", "") ?: ""
-                    }
-                    if (cookieToken.isEmpty()) {
-                        val fbUrl = "$COOKIE_BY_GAME_TOKEN_URL?account_id=${URLEncoder.encode(uid, "UTF-8")}&game_token=${URLEncoder.encode(gameToken, "UTF-8")}"
-                        val fbResp = httpJson("GET", fbUrl, mapOf("User-Agent" to "okhttp/4.9.3"))
-                        if (fbResp.optInt("retcode", -1) == 0) {
-                            cookieToken = fbResp.optJSONObject("data")?.optString("cookie_token", "") ?: ""
-                        }
-                    }
-                    if (cookieToken.isEmpty()) {
-                        return JSONObject().put("status", "expired").put("message", "换取 CookieToken 失败: ${ctResp.optString("message")}")
-                    }
-
-                    val ltResp = httpJson("GET", LTOKEN_BY_STOKEN_URL, stHeaders)
-                    val ltoken = ltResp.optJSONObject("data")?.optString("ltoken", "") ?: ""
-
-                    val fullCookie = "account_id_v2=$aid; account_mid_v2=$mid; cookie_token_v2=$cookieToken; " +
-                        "ltoken_v2=$ltoken; ltmid_v2=$mid; ltuid_v2=$aid; " +
-                        "stuid=$aid; stoken=$stoken; mid=$mid"
-
-                    sessions.remove(sid)
-                    JSONObject()
-                        .put("status", "confirmed")
-                        .put("aid", aid)
-                        .put("cookie", fullCookie)
+                    finishMysStokenLogin(sid, aid, mid, stoken, uid, gameToken)
                 }
                 else -> JSONObject().put("status", "expired").put("message", "未知状态: $stat")
             }

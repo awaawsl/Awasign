@@ -480,7 +480,7 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun getInitPayload(): String = JSONObject()
             .put("config", loadConfigJson())
-            .put("app_version", "1.3.5-android")
+            .put("app_version", "1.3.6-android")
             .put("runtime_info", "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · Native Kotlin")
             .put("config_path", configFile.absolutePath)
             .toString()
@@ -574,7 +574,11 @@ class MainActivity : AppCompatActivity() {
                         val existing = accs.getJSONObject(i)
                         val exUid = extractMysUid(existing.optString("cookie"))
                         if (aid.isNotEmpty() && exUid == aid) {
-                            existing.put("cookie", cookie)
+                            val exCk = existing.optString("cookie")
+                            val finalCk = if (!cookie.contains("cookie_token_v2=") && exCk.contains("cookie_token_v2=")) {
+                                exCk.trimEnd(';', ' ') + "; " + cookie
+                            } else cookie
+                            existing.put("cookie", finalCk)
                             if (remark.isNotBlank()) existing.put("name", remark.trim())
                             updated = true
                             break

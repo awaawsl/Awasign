@@ -2,7 +2,7 @@
 ; 使用方式：安装 Inno Setup 6 后，双击同目录下的 build_installer.bat 即可生成 StarCheckinAssistant_Setup.exe
 
 #define MyAppName "AwaSign"
-#define MyAppVersion "1.3.5"
+#define MyAppVersion "1.3.6"
 #define MyAppPublisher "AwaSign"
 #define MyAppExeName "AwaSign.exe"
 
