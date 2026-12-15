@@ -11,8 +11,8 @@ android {
         applicationId = "com.awasign.mobile"
         minSdk = 26
         targetSdk = 34
-        versionCode = 136
-        versionName = "1.3.6"
+        versionCode = 137
+        versionName = "1.3.7"
     }
 
     buildTypes {

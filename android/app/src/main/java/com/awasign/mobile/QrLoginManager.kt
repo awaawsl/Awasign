@@ -404,21 +404,9 @@ object QrLoginManager {
         uid: String = "",
         gameToken: String = ""
     ): JSONObject {
-        val stCookie = "stuid=$aid; stoken=$stoken; mid=$mid"
-        val stHeaders = mapOf(
-            "Cookie" to stCookie,
-            "x-rpc-app_id" to "bll8iq97cem8",
-            "x-rpc-client_type" to "4",
-            "x-rpc-app_version" to MYS_APP_VERSION,
-            "User-Agent" to "okhttp/4.9.3"
-        )
-        var cookieToken = ""
-        try {
-            val ctResp = httpJson("GET", COOKIE_BY_STOKEN_URL, stHeaders)
-            if (ctResp.optInt("retcode", -1) == 0) {
-                cookieToken = ctResp.optJSONObject("data")?.optString("cookie_token", "") ?: ""
-            }
-        } catch (_: Exception) {}
+        val dev = sessions[sid]?.device
+        val (exCt, ltoken) = CheckinEngine.exchangeStokenForWebTokens(aid, mid, stoken, dev)
+        var cookieToken = exCt
 
         if (cookieToken.isEmpty() && uid.isNotEmpty() && gameToken.isNotEmpty()) {
             try {
@@ -429,12 +417,6 @@ object QrLoginManager {
                 }
             } catch (_: Exception) {}
         }
-
-        var ltoken = ""
-        try {
-            val ltResp = httpJson("GET", LTOKEN_BY_STOKEN_URL, stHeaders)
-            ltoken = ltResp.optJSONObject("data")?.optString("ltoken", "") ?: ""
-        } catch (_: Exception) {}
 
         val parts = mutableListOf("account_id_v2=$aid", "account_mid_v2=$mid")
         if (cookieToken.isNotEmpty()) parts.add("cookie_token_v2=$cookieToken")

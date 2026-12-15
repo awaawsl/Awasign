@@ -18,8 +18,11 @@ import kotlin.random.Random
 
 object CheckinEngine {
     private const val MYS_APP_VERSION = "2.71.1"
+    private const val MYS_PASSPORT_APP_VERSION = "2.119.0"
     private const val MYS_SALT_WEB = "jEpJb9rRARU2rXDA9qYbZ3selxkuct9a"
     private const val MYS_SALT_6X = "t0qEgfub6cvueAPgR5m9aQWWVciEer7v"
+    private const val MYS_SALT_PROD = "JwYDpKvLj6MrMqqYU6jTKF17KNO2PXoS"
+    private const val MYS_EXCHANGE_URL = "https://passport-api.mihoyo.com/account/ma-cn-session/app/exchange"
     private const val MYS_BINDING_URL = "https://api-takumi.mihoyo.com/binding/api/getUserGameRolesByCookie"
     private const val MYS_BBS_SIGN_URL = "https://bbs-api.miyoushe.com/apihub/app/api/signIn"
     private const val MYS_MULTI_TOKEN_URL = "https://api-takumi.mihoyo.com/auth/api/getMultiTokenByLoginTicket"
@@ -80,11 +83,99 @@ object CheckinEngine {
         return "$t,$r,$c"
     }
 
-    private fun makeMysDs2(bodyStr: String = "", queryStr: String = ""): String {
+    private fun makeMysDs2(bodyStr: String = "", queryStr: String = "", salt: String = MYS_SALT_6X): String {
         val t = (System.currentTimeMillis() / 1000L).toString()
         val r = Random.nextInt(100001, 200001).toString()
-        val c = md5Hex("salt=$MYS_SALT_6X&t=$t&r=$r&b=$bodyStr&q=$queryStr")
+        val c = md5Hex("salt=$salt&t=$t&r=$r&b=$bodyStr&q=$queryStr")
         return "$t,$r,$c"
+    }
+
+    private fun extractExchangedToken(resp: JSONObject, fallbackKey: String): String {
+        if (resp.optInt("retcode", -1) != 0) return ""
+        val data = resp.optJSONObject("data") ?: return ""
+        val tokObj = data.optJSONObject("token")
+        if (tokObj != null) {
+            val v = tokObj.optString("token", "").trim()
+            if (v.isNotEmpty()) return v
+        }
+        val tokStr = data.optString("token", "").trim()
+        if (tokStr.isNotEmpty() && !tokStr.startsWith("{")) return tokStr
+        val tokens = data.optJSONArray("tokens")
+        if (tokens != null) {
+            for (i in 0 until tokens.length()) {
+                val v = tokens.optJSONObject(i)?.optString("token", "")?.trim() ?: ""
+                if (v.isNotEmpty()) return v
+            }
+        }
+        return data.optString(fallbackKey, "").trim()
+    }
+
+    fun exchangeStokenForWebTokens(aid: String, mid: String, stoken: String, deviceId: String? = null): Pair<String, String> {
+        val dev = deviceId?.takeIf { it.isNotEmpty() }
+            ?: UUID.nameUUIDFromBytes("$aid:$stoken".toByteArray(Charsets.UTF_8)).toString()
+
+        fun callExchange(dstType: Int, fbKey: String): String {
+            return try {
+                val bodyObj = JSONObject()
+                    .put("dst_token_type", dstType)
+                    .put("src_token", JSONObject().put("token", stoken).put("token_type", 1))
+                if (mid.isNotEmpty()) bodyObj.put("mid", mid)
+                val bodyStr = bodyObj.toString()
+                val headers = mapOf(
+                    "DS" to makeMysDs2(bodyStr, "", MYS_SALT_PROD),
+                    "x-rpc-app_id" to "bll8iq97cem8",
+                    "x-rpc-app_version" to MYS_PASSPORT_APP_VERSION,
+                    "x-rpc-client_type" to "2",
+                    "x-rpc-device_id" to dev,
+                    "x-rpc-sys_version" to "13",
+                    "x-rpc-device_name" to "Xiaomi Mi 13",
+                    "x-rpc-device_model" to "Mi 13",
+                    "User-Agent" to "okhttp/4.9.3",
+                    "Content-Type" to "application/json; charset=utf-8"
+                )
+                val resp = httpJson("POST", MYS_EXCHANGE_URL, headers, bodyStr)
+                extractExchangedToken(resp, fbKey)
+            } catch (_: Exception) {
+                ""
+            }
+        }
+
+        var cookieToken = callExchange(4, "cookie_token")
+        val ltoken = callExchange(2, "ltoken")
+
+        if (cookieToken.isEmpty() && aid.isNotEmpty() && stoken.isNotEmpty()) {
+            try {
+                val stCk = if (mid.isNotEmpty()) "stuid=$aid; stoken=$stoken; mid=$mid" else "stuid=$aid; stoken=$stoken"
+                val fb = httpJson(
+                    "GET",
+                    "https://api-takumi.mihoyo.com/auth/api/getCookieAccountInfoBySToken",
+                    mapOf("Cookie" to stCk, "x-rpc-app_id" to "bll8iq97cem8", "User-Agent" to "okhttp/4.9.3")
+                )
+                if (fb.optInt("retcode", -1) == 0) {
+                    cookieToken = fb.optJSONObject("data")?.optString("cookie_token", "")?.trim() ?: ""
+                }
+            } catch (_: Exception) {}
+        }
+        return Pair(cookieToken, ltoken)
+    }
+
+    private fun refreshCookieWithStoken(cookie: String): String? {
+        val jar = parseCookieMap(cookie).toMutableMap()
+        val uid = listOf("stuid", "account_id_v2", "account_id", "ltuid_v2", "ltuid")
+            .firstNotNullOfOrNull { jar[it]?.takeIf { v -> v.isNotEmpty() } } ?: ""
+        val stoken = jar["stoken"]?.takeIf { it.isNotEmpty() }
+            ?: jar["stoken_v2"]?.takeIf { it.isNotEmpty() } ?: ""
+        val mid = listOf("mid", "account_mid_v2", "ltmid_v2")
+            .firstNotNullOfOrNull { jar[it]?.takeIf { v -> v.isNotEmpty() } } ?: ""
+        if (uid.isEmpty() || stoken.isEmpty()) return null
+        val (ct, lt) = exchangeStokenForWebTokens(uid, mid, stoken)
+        if (ct.isEmpty()) return null
+        jar["account_id_v2"] = uid
+        jar["ltuid_v2"] = uid
+        jar["cookie_token_v2"] = ct
+        if (mid.isNotEmpty()) { jar["account_mid_v2"] = mid; jar["ltmid_v2"] = mid }
+        if (lt.isNotEmpty()) jar["ltoken_v2"] = lt
+        return jar.entries.filter { it.value.isNotEmpty() }.joinToString("; ") { "${it.key}=${it.value}" }
     }
 
     private fun jsonArrayToStringSet(arr: JSONArray?, fallback: List<String>): Set<String> {
@@ -311,16 +402,38 @@ object CheckinEngine {
         out: JSONArray,
         onLog: (String) -> Unit
     ) {
-        val baseHeaders = mapOf(
-            "Cookie" to cookie,
+        var activeCookie = cookie
+        val initJar = parseCookieMap(activeCookie)
+        var refreshed = false
+        if (initJar["cookie_token_v2"].isNullOrEmpty() && initJar["cookie_token"].isNullOrEmpty()
+            && (!initJar["stoken"].isNullOrEmpty() || !initJar["stoken_v2"].isNullOrEmpty())
+        ) {
+            refreshCookieWithStoken(activeCookie)?.let {
+                activeCookie = it
+                refreshed = true
+                onLog("[${nowTime()}] [米游社] 已通过 stoken 自动刷新 cookie_token_v2")
+            }
+        }
+        fun makeBaseHeaders(ck: String) = mapOf(
+            "Cookie" to ck,
             "User-Agent" to "Mozilla/5.0 (Linux; Android 13; Mobile) miHoYoBBS/$MYS_APP_VERSION",
             "Referer" to "https://act.mihoyo.com/",
             "Origin" to "https://act.mihoyo.com",
             "x-rpc-app_version" to MYS_APP_VERSION,
             "x-rpc-client_type" to "5"
         )
+        var baseHeaders = makeBaseHeaders(activeCookie)
         try {
-            val bindResp = httpJson("GET", MYS_BINDING_URL, baseHeaders)
+            var bindResp = httpJson("GET", MYS_BINDING_URL, baseHeaders)
+            if (bindResp.optInt("retcode", -1) == -100 && !refreshed) {
+                refreshCookieWithStoken(activeCookie)?.let {
+                    activeCookie = it
+                    baseHeaders = makeBaseHeaders(activeCookie)
+                    refreshed = true
+                    onLog("[${nowTime()}] [米游社] 已通过 stoken 自动刷新 cookie_token_v2")
+                    bindResp = httpJson("GET", MYS_BINDING_URL, baseHeaders)
+                }
+            }
             if (bindResp.optInt("retcode", -1) != 0) {
                 val msg = bindResp.optString("message", "Cookie 可能已失效")
                 addResult(out, "米游社", "角色绑定", name, "failed", msg, onLog)

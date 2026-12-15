@@ -60,8 +60,11 @@ DEFAULT_RETRIES = 3
 
 # 米游社客户端版本与 Salt（如未来官方更新，可在 config.json 中覆盖）
 MYS_APP_VERSION = "2.71.1"
+MYS_PASSPORT_APP_VERSION = "2.119.0"
 MYS_SALT_WEB = "jEpJb9rRARU2rXDA9qYbZ3selxkuct9a"
 MYS_SALT_6X = "t0qEgfub6cvueAPgR5m9aQWWVciEer7v"
+MYS_SALT_PROD = "JwYDpKvLj6MrMqqYU6jTKF17KNO2PXoS"
+MYS_EXCHANGE_URL = "https://passport-api.mihoyo.com/account/ma-cn-session/app/exchange"
 
 MYS_BINDING_URL = (
     "https://api-takumi.mihoyo.com/binding/api/getUserGameRolesByCookie"
@@ -257,6 +260,94 @@ class CheckinResult:
 # =============================================================================
 # 米游社 (Miyoushe) 签到模块
 # =============================================================================
+
+def _make_ds2_with_salt(salt: str, body_str: str = "", query_str: str = "") -> str:
+    t = str(int(time.time()))
+    r = str(random.randint(100001, 200000))
+    c = md5_hex(f"salt={salt}&t={t}&r={r}&b={body_str}&q={query_str}")
+    return f"{t},{r},{c}"
+
+
+def _extract_exchanged_token(resp: Dict[str, Any], fallback_key: str) -> str:
+    if resp.get("retcode") != 0:
+        return ""
+    data = resp.get("data") or {}
+    tok = data.get("token")
+    if isinstance(tok, dict) and tok.get("token"):
+        return str(tok["token"]).strip()
+    if isinstance(tok, str) and tok.strip():
+        return tok.strip()
+    tokens = data.get("tokens")
+    if isinstance(tokens, list):
+        for item in tokens:
+            if isinstance(item, dict) and item.get("token"):
+                return str(item["token"]).strip()
+    if data.get(fallback_key):
+        return str(data[fallback_key]).strip()
+    return ""
+
+
+def exchange_stoken_for_web_tokens(
+    aid: str,
+    mid: str,
+    stoken: str,
+    device_id: Optional[str] = None,
+) -> Tuple[str, str]:
+    """使用新接口 POST ma-cn-session/app/exchange 将 stoken 换取 cookie_token_v2 (type=4) 与 ltoken_v2 (type=2)。"""
+    dev = device_id or str(uuid.uuid3(uuid.NAMESPACE_URL, f"{aid}:{stoken}"))
+    cookie_token = ""
+    ltoken = ""
+
+    def _call_exchange(dst_type: int, fb_key: str) -> str:
+        body_obj: Dict[str, Any] = {
+            "dst_token_type": dst_type,
+            "src_token": {"token": stoken, "token_type": 1},
+        }
+        if mid:
+            body_obj["mid"] = mid
+        body_str = json.dumps(body_obj, separators=(",", ":"))
+        headers = {
+            "DS": _make_ds2_with_salt(MYS_SALT_PROD, body_str=body_str, query_str=""),
+            "x-rpc-app_id": "bll8iq97cem8",
+            "x-rpc-app_version": MYS_PASSPORT_APP_VERSION,
+            "x-rpc-client_type": "2",
+            "x-rpc-device_id": dev,
+            "x-rpc-sys_version": "13",
+            "x-rpc-device_name": "Xiaomi Mi 13",
+            "x-rpc-device_model": "Mi 13",
+            "User-Agent": "okhttp/4.9.3",
+            "Content-Type": "application/json; charset=utf-8",
+        }
+        try:
+            resp = http_json("POST", MYS_EXCHANGE_URL, headers=headers, raw_body=body_str)
+            return _extract_exchanged_token(resp, fb_key)
+        except Exception as exc:
+            logger.debug("ma-cn-session/app/exchange (type=%s) 失败: %s", dst_type, exc)
+            return ""
+
+    cookie_token = _call_exchange(4, "cookie_token")
+    ltoken = _call_exchange(2, "ltoken")
+
+    # 兼容备用：旧版 api-takumi GET 接口（适用于部分 stoken v1）
+    if not cookie_token and aid and stoken:
+        try:
+            st_ck = f"stuid={aid}; stoken={stoken}" + (f"; mid={mid}" if mid else "")
+            resp = http_json(
+                "GET",
+                "https://api-takumi.mihoyo.com/auth/api/getCookieAccountInfoBySToken",
+                headers={
+                    "Cookie": st_ck,
+                    "x-rpc-app_id": "bll8iq97cem8",
+                    "User-Agent": "okhttp/4.9.3",
+                },
+            )
+            if resp.get("retcode") == 0:
+                cookie_token = str(resp.get("data", {}).get("cookie_token", "")).strip()
+        except Exception:
+            pass
+
+    return cookie_token, ltoken
+
 
 class MiyousheClient:
     """米游社国服游戏自动签到客户端。"""
@@ -558,8 +649,43 @@ class MiyousheClient:
             json_body={"act_id": act_id, "region": region, "uid": uid},
         )
 
+    def _refresh_web_cookie_from_stoken(self) -> bool:
+        """若当前 Cookie 含 stoken，尝试通过新 exchange 接口刷新 cookie_token_v2 与 ltoken_v2。"""
+        jar = self._parse_cookie()
+        uid = (
+            jar.get("stuid")
+            or jar.get("account_id_v2")
+            or jar.get("account_id")
+            or jar.get("ltuid_v2")
+            or jar.get("ltuid")
+            or ""
+        )
+        stoken = jar.get("stoken") or jar.get("stoken_v2") or ""
+        mid = jar.get("mid") or jar.get("account_mid_v2") or jar.get("ltmid_v2") or ""
+        if not uid or not stoken:
+            return False
+        cookie_token, ltoken = exchange_stoken_for_web_tokens(uid, mid, stoken, self.device_id)
+        if not cookie_token:
+            return False
+        jar["account_id_v2"] = uid
+        jar["ltuid_v2"] = uid
+        jar["cookie_token_v2"] = cookie_token
+        if mid:
+            jar["account_mid_v2"] = mid
+            jar["ltmid_v2"] = mid
+        if ltoken:
+            jar["ltoken_v2"] = ltoken
+        self.cookie = "; ".join(f"{k}={v}" for k, v in jar.items() if v)
+        logger.info("[米游社][%s] 已通过 stoken 自动刷新 cookie_token_v2", self.account_name)
+        return True
+
     def run(self) -> List[CheckinResult]:
         results: List[CheckinResult] = []
+        jar = self._parse_cookie()
+        refreshed_once = False
+        if not jar.get("cookie_token_v2") and not jar.get("cookie_token") and (jar.get("stoken") or jar.get("stoken_v2")):
+            refreshed_once = self._refresh_web_cookie_from_stoken()
+
         for game_key in self.enabled_games:
             cfg = MYS_GAMES.get(game_key)
             if not cfg:
@@ -574,10 +700,20 @@ class MiyousheClient:
             try:
                 roles = self.get_game_roles(cfg["game_biz"])
             except Exception as exc:
-                results.append(
-                    CheckinResult("米游社", self.account_name, game_name, "-", "失败", str(exc))
-                )
-                continue
+                if (not refreshed_once) and ("retcode=-100" in str(exc)) and self._refresh_web_cookie_from_stoken():
+                    refreshed_once = True
+                    try:
+                        roles = self.get_game_roles(cfg["game_biz"])
+                    except Exception as exc2:
+                        results.append(
+                            CheckinResult("米游社", self.account_name, game_name, "-", "失败", str(exc2))
+                        )
+                        continue
+                else:
+                    results.append(
+                        CheckinResult("米游社", self.account_name, game_name, "-", "失败", str(exc))
+                    )
+                    continue
 
             if not roles:
                 logger.info("[米游社][%s] 未绑定 %s 角色，跳过", self.account_name, game_name)

@@ -50,7 +50,7 @@ AwaSign/
 ### 2. 从源码运行 / 构建
 - **Windows 桌面端**：进入 `desktop/`，双击 `run_gui.bat` 直接运行，或双击 `build_installer.bat` 构建独立安装程序。
 - **Android App**：用 Android Studio 打开 `android/`（请确保路径不含中文），等待 Gradle Sync 完成后点击 **Build → Build APK(s)**。
-- **自动发版**：推送带 `v` 前缀的标签（例如 `git tag v1.3.6 && git push origin v1.3.6`），GitHub Actions 将自动编译 Windows 与 Android 安装包并发布到 Releases。
+- **自动发版**：推送带 `v` 前缀的标签（例如 `git tag v1.3.7 && git push origin v1.3.7`），GitHub Actions 将自动编译 Windows 与 Android 安装包并发布到 Releases。
 
 ## 🔒 隐私与免责声明
 
