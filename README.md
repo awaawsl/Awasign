@@ -1,16 +1,11 @@
-&lt;div align=&quot;center&quot;&gt;
-  &lt;img src=&quot;desktop/app_icon.png&quot; width=&quot;96&quot; height=&quot;96&quot; alt=&quot;AwaSign Logo&quot; /&gt;
-  &lt;h1&gt;AwaSign&lt;/h1&gt;
-  &lt;p&gt;轻量、优雅的 &lt;strong&gt;米游社 &amp; 森空岛&lt;/strong&gt; 每日自动签到多端助手（Windows 原生桌面端 + Android 原生 App + 轻量移动端 PWA）&lt;/p&gt;
-  &lt;p&gt;
-    &lt;img src=&quot;https://img.shields.io/badge/Version-v1.3.7-8ab4f8?style=flat-square&quot; alt=&quot;Version&quot; /&gt;
-    &lt;img src=&quot;https://img.shields.io/badge/Platform-Windows%20%7C%20Android%20%7C%20PWA-4285f4?style=flat-square&quot; alt=&quot;Platform&quot; /&gt;
-    &lt;img src=&quot;https://img.shields.io/badge/Core-Python%20Stdlib%20%7C%20Kotlin-9b72cb?style=flat-square&quot; alt=&quot;Tech&quot; /&gt;
-    &lt;img src=&quot;https://img.shields.io/badge/License-MIT-34d399?style=flat-square&quot; alt=&quot;License&quot; /&gt;
-  &lt;/p&gt;
-&lt;/div&gt;
+# AwaSign
 
----
+
+
+
+
+
+轻量、优雅的 **米游社 & 森空岛** 每日自动签到多端助手（Windows 原生桌面端 + Android 原生 App + 轻量移动端 PWA）。
 
 ## ✨ 支持范围
 
@@ -18,8 +13,6 @@
 | :--- | :--- | :--- | :--- |
 | **米游社（国服）** | 原神 · 崩坏：星穹铁道 · 绝区零 · 崩坏3 · 未定事件簿 · 崩坏学园2 | **社区版区打卡（米游币）**：原神 · 星穹铁道 · 绝区零 · 崩坏3 · 未定事件簿 · 崩坏学园2 · **大别野** | 官方 Passport App 扫码一键获取 `stoken` · 新版 `ma-cn-session/app/exchange` 自动刷新 `cookie_token_v2` · 自动 DS / DS2 签名 · 多账号去重 |
 | **森空岛（鹰角）** | 明日方舟 · 明日方舟：终末地 | **森空岛登岛检票（积分签到）**：明日方舟 · 明日方舟：终末地 | 内置鹰角通行证登录 · 自动 OAuth2 鉴权与 HMAC-SHA256 签名 · 支持独立开关 |
-
----
 
 ## 🚀 核心特性
 
@@ -36,8 +29,6 @@
   - Windows 与 Android 共用同一套 `config.json` 格式，支持一键导出、覆盖恢复与按账号去重合并。
 - **多渠道结果推送（可选）**
   - 支持 Server酱、PushPlus、Bark 以及通用 Webhook（自动适配飞书、钉钉、企业微信、Discord）。
-
----
 
 ## 📦 下载与使用
 
@@ -83,8 +74,6 @@ git tag -a v1.3.7 -m "v1.3.7 release"
 git push origin v1.3.7
 ```
 
----
-
 ## ⚙️ 配置文件说明
 
 参考根目录 [config.example.json](https://www.google.com/search?q=config.example.json)，主要新增与常用开关如下：
@@ -107,8 +96,6 @@ git push origin v1.3.7
 }
 ```
 
----
-
 ## 📂 仓库结构
 
 ```text
@@ -122,8 +109,6 @@ AwaSign/
 ├── .gitignore                # 防止 config.json 与构建产物误提交
 └── LICENSE                   # MIT 开源协议
 ```
-
----
 
 ## 🔒 隐私与免责声明
 
