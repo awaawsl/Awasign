@@ -97,8 +97,23 @@ class MainActivity : AppCompatActivity() {
     ).toInt()
 
     private fun defaultConfig(): JSONObject = JSONObject().apply {
-        put("mihoyo", JSONObject().put("enabled", true).put("accounts", JSONArray()))
-        put("skland", JSONObject().put("enabled", true).put("accounts", JSONArray()))
+        put(
+            "mihoyo",
+            JSONObject()
+                .put("enabled", true)
+                .put("games", JSONArray(listOf("genshin", "starrail", "zzz", "bh3", "nxx")))
+                .put("bbs_signin_enabled", true)
+                .put("bbs_forums", JSONArray(listOf("genshin", "starrail", "zzz", "bh3", "nxx", "dby")))
+                .put("accounts", JSONArray())
+        )
+        put(
+            "skland",
+            JSONObject()
+                .put("enabled", true)
+                .put("games", JSONArray(listOf("arknights", "endfield")))
+                .put("score_checkin_enabled", true)
+                .put("accounts", JSONArray())
+        )
         put("notify", JSONObject().put("serverchan_key", "").put("pushplus_token", "").put("bark_url", "").put("webhook_url", ""))
         put("ui", JSONObject().put("language", "zh-CN").put("nickname", "旅人").put("theme", "dark").put("auto_checkin_on_start", false))
     }
@@ -465,7 +480,7 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun getInitPayload(): String = JSONObject()
             .put("config", loadConfigJson())
-            .put("app_version", "1.3.4-android")
+            .put("app_version", "1.3.5-android")
             .put("runtime_info", "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · Native Kotlin")
             .put("config_path", configFile.absolutePath)
             .toString()
@@ -535,6 +550,45 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun openLogin(platform: String, remark: String) {
             showInAppLoginDialog(platform, remark)
+        }
+
+        @JavascriptInterface
+        fun createMysQr() {
+            Thread {
+                val res = QrLoginManager.createMysQr()
+                evalJs("window.onMysQrCreated(${res})")
+            }.start()
+        }
+
+        @JavascriptInterface
+        fun pollMysQr(sid: String, remark: String) {
+            Thread {
+                val res = QrLoginManager.pollMysQr(sid)
+                if (res.optString("status") == "confirmed") {
+                    val aid = res.optString("aid", "")
+                    val cookie = res.optString("cookie", "")
+                    val cfg = loadConfigJson()
+                    val accs = cfg.getJSONObject("mihoyo").getJSONArray("accounts")
+                    var updated = false
+                    for (i in 0 until accs.length()) {
+                        val existing = accs.getJSONObject(i)
+                        val exUid = extractMysUid(existing.optString("cookie"))
+                        if (aid.isNotEmpty() && exUid == aid) {
+                            existing.put("cookie", cookie)
+                            if (remark.isNotBlank()) existing.put("name", remark.trim())
+                            updated = true
+                            break
+                        }
+                    }
+                    if (!updated) {
+                        val accName = remark.trim().ifEmpty { "米游社_${aid.takeLast(4)}" }
+                        accs.put(JSONObject().put("name", accName).put("cookie", cookie))
+                    }
+                    saveConfigJson(cfg)
+                    res.put("config", cfg)
+                }
+                evalJs("window.onMysQrPolled(${res})")
+            }.start()
         }
     }
 }

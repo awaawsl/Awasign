@@ -28,7 +28,7 @@ from typing import Any, Dict, List, Optional
 
 import auto_checkin as core
 
-APP_VERSION = "1.3.4-mobile"
+APP_VERSION = "1.3.5-mobile"
 APP_DIR = Path(__file__).resolve().parent
 CONFIG_FILE = APP_DIR / "config.json"
 ICON_FILE = APP_DIR / "app_icon.png"
@@ -219,9 +219,16 @@ class CheckinState:
                         self.step = f"正在签到米游社：{name}..."
                     self._log(f"[米游社] 开始签到：{name}")
                     try:
-                        res_list = core.MiyousheClient(acc["cookie"], name).run()
+                        res_list = core.MiyousheClient(
+                            cookie=acc["cookie"],
+                            account_name=name,
+                            enabled_games=cfg["mihoyo"].get("games"),
+                            act_id_overrides=cfg["mihoyo"].get("act_id_overrides"),
+                            bbs_signin_enabled=cfg["mihoyo"].get("bbs_signin_enabled", True),
+                            bbs_forums=cfg["mihoyo"].get("bbs_forums"),
+                        ).run()
                     except Exception as exc:
-                        res_list = [core.CheckinResult("米游社", "全部游戏", name, "failed", f"执行异常: {exc}")]
+                        res_list = [core.CheckinResult("米游社", name, "全部游戏", "-", "失败", f"执行异常: {exc}")]
                     for r in res_list:
                         all_res.append(r)
                         self._log(r.format_line())
@@ -236,23 +243,33 @@ class CheckinState:
                         self.step = f"正在签到森空岛：{name}..."
                     self._log(f"[森空岛] 开始签到：{name}")
                     try:
-                        res_list = core.SklandClient(acc["token"], name).run()
+                        res_list = core.SklandClient(
+                            token=acc["token"],
+                            account_name=name,
+                            enabled_games=cfg["skland"].get("games"),
+                            score_checkin_enabled=cfg["skland"].get("score_checkin_enabled", True),
+                        ).run()
                     except Exception as exc:
-                        res_list = [core.CheckinResult("森空岛", "全部游戏", name, "failed", f"执行异常: {exc}")]
+                        res_list = [core.CheckinResult("森空岛", name, "全部游戏", "-", "失败", f"执行异常: {exc}")]
                     for r in res_list:
                         all_res.append(r)
                         self._log(r.format_line())
 
             if all_res:
-                title, body = core.format_summary(all_res)
+                ok_cnt = sum(1 for r in all_res if r.status in ("成功", "已签到"))
+                skip_cnt = sum(1 for r in all_res if r.status == "跳过")
+                fail_cnt = len(all_res) - ok_cnt - skip_cnt
+                title = f"签到完成：成功/已签 {ok_cnt} 项，异常 {fail_cnt} 项" + (f"，跳过 {skip_cnt} 项" if skip_cnt else "")
+                body = "\n".join(r.format_line() for r in all_res)
+                st_map = {"成功": "ok", "已签到": "already", "跳过": "skipped"}
                 with self.lock:
                     self.summary = title
                     self.results = [
                         {
                             "platform": r.platform,
-                            "game": r.game,
-                            "account": r.account,
-                            "status": r.status,
+                            "game": r.game_name,
+                            "account": f"{r.account_name}({r.role_info})" if r.role_info and r.role_info != "-" else r.account_name,
+                            "status": st_map.get(r.status, "failed"),
                             "detail": r.detail,
                         }
                         for r in all_res
@@ -674,6 +691,13 @@ html[data-theme="light"] .tabbar { background: rgba(255,255,255,.9); }
         <button class="btn btn-primary btn-sm" onclick="openAccModal('mihoyo')" data-i18n="add_acc">+ 添加账号</button>
         <button class="btn btn-sm" onclick="triggerImport('merge')" data-i18n="import_pc">📥 导入电脑版配置</button>
       </div>
+      <div class="row-between" style="margin-bottom:10px;padding:8px 0;border-top:1px solid var(--border);border-bottom:1px solid var(--border);">
+        <div>
+          <div style="font-size:13.5px;font-weight:500;">米游社版区打卡（米游币）</div>
+          <div style="font-size:11.5px;color:var(--muted);">需 Cookie 含 stoken（缺少时自动跳过，不影响游戏签到）</div>
+        </div>
+        <label class="switch"><input type="checkbox" id="mys-bbs-enabled" onchange="toggleExtra('mihoyo')"><span class="slider"></span></label>
+      </div>
       <div id="mys-list"></div>
     </div>
 
@@ -688,6 +712,13 @@ html[data-theme="light"] .tabbar { background: rgba(255,255,255,.9); }
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
         <button class="btn btn-primary btn-sm" onclick="openAccModal('skland')" data-i18n="add_acc">+ 添加账号</button>
         <button class="btn btn-sm" onclick="triggerImport('merge')" data-i18n="import_pc">📥 导入电脑版配置</button>
+      </div>
+      <div class="row-between" style="margin-bottom:10px;padding:8px 0;border-top:1px solid var(--border);border-bottom:1px solid var(--border);">
+        <div>
+          <div style="font-size:13.5px;font-weight:500;">森空岛登岛检票（积分签到）</div>
+          <div style="font-size:11.5px;color:var(--muted);">同步执行明日方舟 / 终末地平台登岛检票</div>
+        </div>
+        <label class="switch"><input type="checkbox" id="sk-score-enabled" onchange="toggleExtra('skland')"><span class="slider"></span></label>
       </div>
       <div id="sk-list"></div>
     </div>
@@ -764,7 +795,7 @@ html[data-theme="light"] .tabbar { background: rgba(255,255,255,.9); }
       <div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <span style="font-size:20px;font-weight:700;">AwaSign</span>
-          <span id="ab-ver" style="font-size:11.5px;padding:2px 8px;border-radius:999px;background:rgba(138,180,248,.16);color:#8ab4f8;font-weight:600;">v1.3.4-mobile</span>
+          <span id="ab-ver" style="font-size:11.5px;padding:2px 8px;border-radius:999px;background:rgba(138,180,248,.16);color:#8ab4f8;font-weight:600;">v1.3.5-mobile</span>
         </div>
         <div style="font-size:12.5px;color:var(--muted);margin-top:4px;" data-i18n="ab_desc">手机端轻量 PWA · 支持添加到主屏幕全屏运行</div>
       </div>
@@ -906,8 +937,8 @@ const I18N = {
 };
 
 let state = {
-  mihoyo: { enabled: true, accounts: [] },
-  skland: { enabled: true, accounts: [] },
+  mihoyo: { enabled: true, games: ["genshin","starrail","zzz","bh3","nxx"], bbs_signin_enabled: true, bbs_forums: ["genshin","starrail","zzz","bh3","nxx","dby"], accounts: [] },
+  skland: { enabled: true, games: ["arknights","endfield"], score_checkin_enabled: true, accounts: [] },
   notify: { serverchan_key: "", pushplus_token: "", bark_url: "", webhook_url: "" },
   ui: { language: "zh-CN", nickname: "旅人", theme: "dark", auto_checkin_on_start: false }
 };
@@ -961,8 +992,12 @@ function renderAll() {
   document.getElementById("ui-nick").value = state.ui.nickname || "";
   document.getElementById("ui-dark").checked = (state.ui.theme || "dark") === "dark";
   document.getElementById("ui-auto").checked = !!state.ui.auto_checkin_on_start;
+  if (typeof state.mihoyo.bbs_signin_enabled === "undefined") state.mihoyo.bbs_signin_enabled = true;
+  if (typeof state.skland.score_checkin_enabled === "undefined") state.skland.score_checkin_enabled = true;
   document.getElementById("mys-enabled").checked = !!state.mihoyo.enabled;
+  document.getElementById("mys-bbs-enabled").checked = !!state.mihoyo.bbs_signin_enabled;
   document.getElementById("sk-enabled").checked = !!state.skland.enabled;
+  document.getElementById("sk-score-enabled").checked = !!state.skland.score_checkin_enabled;
   document.getElementById("cnt-mys").textContent = state.mihoyo.accounts.length;
   document.getElementById("cnt-sk").textContent = state.skland.accounts.length;
   document.getElementById("n-sc").value = state.notify.serverchan_key || "";
@@ -1014,6 +1049,11 @@ function onThemeToggle() {
 function onAutoToggle() { state.ui.auto_checkin_on_start = document.getElementById("ui-auto").checked; saveConfig(true); }
 function togglePlat(plat) {
   state[plat].enabled = document.getElementById(plat === "mihoyo" ? "mys-enabled" : "sk-enabled").checked;
+  saveConfig(true);
+}
+function toggleExtra(plat) {
+  if (plat === "mihoyo") state.mihoyo.bbs_signin_enabled = document.getElementById("mys-bbs-enabled").checked;
+  else state.skland.score_checkin_enabled = document.getElementById("sk-score-enabled").checked;
   saveConfig(true);
 }
 

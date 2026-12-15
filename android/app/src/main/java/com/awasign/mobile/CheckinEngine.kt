@@ -19,7 +19,10 @@ import kotlin.random.Random
 object CheckinEngine {
     private const val MYS_APP_VERSION = "2.71.1"
     private const val MYS_SALT_WEB = "jEpJb9rRARU2rXDA9qYbZ3selxkuct9a"
+    private const val MYS_SALT_6X = "t0qEgfub6cvueAPgR5m9aQWWVciEer7v"
     private const val MYS_BINDING_URL = "https://api-takumi.mihoyo.com/binding/api/getUserGameRolesByCookie"
+    private const val MYS_BBS_SIGN_URL = "https://bbs-api.miyoushe.com/apihub/app/api/signIn"
+    private const val MYS_MULTI_TOKEN_URL = "https://api-takumi.mihoyo.com/auth/api/getMultiTokenByLoginTicket"
 
     private const val SKLAND_APP_CODE = "4ca99fa6b56cc2ba"
     private const val SKLAND_OAUTH_GRANT_URL = "https://as.hypergryph.com/user/oauth2/v2/grant"
@@ -27,9 +30,27 @@ object CheckinEngine {
     private const val SKLAND_BINDING_URL = "https://zonai.skland.com/api/v1/game/player/binding"
     private const val SKLAND_ARKNIGHTS_SIGN_URL = "https://zonai.skland.com/api/v1/game/attendance"
     private const val SKLAND_ENDFIELD_SIGN_URL = "https://zonai.skland.com/api/v1/game/endfield/attendance"
+    private const val SKLAND_SCORE_CHECKIN_URL = "https://zonai.skland.com/api/v1/score/checkin"
     private const val SKLAND_UA = "Skland/1.21.0 (com.hypergryph.skland; build:102100065; Android 33; ) Okhttp/4.11.0"
 
     data class GameDef(val key: String, val name: String, val gameBiz: String, val signGame: String, val actId: String)
+    data class ForumDef(val key: String, val name: String, val gid: Int)
+    data class SklandScoreDef(val key: String, val gameId: String, val name: String)
+
+    private val MYS_FORUMS = listOf(
+        ForumDef("genshin", "原神", 2),
+        ForumDef("starrail", "崩坏：星穹铁道", 6),
+        ForumDef("zzz", "绝区零", 8),
+        ForumDef("bh3", "崩坏3", 1),
+        ForumDef("nxx", "未定事件簿", 4),
+        ForumDef("bh2", "崩坏学园2", 3),
+        ForumDef("dby", "大别野", 5)
+    )
+
+    private val SKLAND_SCORE_GAMES = listOf(
+        SklandScoreDef("arknights", "1", "明日方舟"),
+        SklandScoreDef("endfield", "3", "明日方舟：终末地")
+    )
 
     private val MYS_GAMES = listOf(
         GameDef("genshin", "原神", "hk4e_cn", "hk4e", "e202311201442471"),
@@ -57,6 +78,23 @@ object CheckinEngine {
         val r = (1..6).map { chars[Random.nextInt(chars.length)] }.joinToString("")
         val c = md5Hex("salt=$MYS_SALT_WEB&t=$t&r=$r")
         return "$t,$r,$c"
+    }
+
+    private fun makeMysDs2(bodyStr: String = "", queryStr: String = ""): String {
+        val t = (System.currentTimeMillis() / 1000L).toString()
+        val r = Random.nextInt(100001, 200001).toString()
+        val c = md5Hex("salt=$MYS_SALT_6X&t=$t&r=$r&b=$bodyStr&q=$queryStr")
+        return "$t,$r,$c"
+    }
+
+    private fun jsonArrayToStringSet(arr: JSONArray?, fallback: List<String>): Set<String> {
+        if (arr == null) return fallback.toSet()
+        val set = mutableSetOf<String>()
+        for (i in 0 until arr.length()) {
+            val v = arr.optString(i).trim()
+            if (v.isNotEmpty()) set.add(v)
+        }
+        return set
     }
 
     private fun httpJson(method: String, urlStr: String, headers: Map<String, String>, body: String? = null): JSONObject {
@@ -92,7 +130,14 @@ object CheckinEngine {
         onLog("[${nowTime()}] 开始执行签到任务（模式：$target）")
 
         if ((target == "all" || target == "mys") && cfg.optJSONObject("mihoyo")?.optBoolean("enabled", true) == true) {
-            val accs = cfg.optJSONObject("mihoyo")?.optJSONArray("accounts") ?: JSONArray()
+            val mysCfg = cfg.optJSONObject("mihoyo")
+            val accs = mysCfg?.optJSONArray("accounts") ?: JSONArray()
+            val enabledGames = jsonArrayToStringSet(mysCfg?.optJSONArray("games"), MYS_GAMES.map { it.key })
+            val bbsEnabled = mysCfg?.optBoolean("bbs_signin_enabled", true) ?: true
+            val bbsForums = jsonArrayToStringSet(
+                mysCfg?.optJSONArray("bbs_forums"),
+                listOf("genshin", "starrail", "zzz", "bh3", "nxx", "dby")
+            )
             if (accs.length() == 0) onLog("[${nowTime()}] [米游社] 尚未配置账号，跳过")
             for (i in 0 until accs.length()) {
                 val acc = accs.optJSONObject(i) ?: continue
@@ -101,12 +146,15 @@ object CheckinEngine {
                 if (cookie.isEmpty()) continue
                 onStep("正在签到米游社：$name...")
                 onLog("[${nowTime()}] [米游社] 开始签到：$name")
-                runMiyousheAccount(name, cookie, results, onLog)
+                runMiyousheAccount(name, cookie, enabledGames, bbsEnabled, bbsForums, results, onLog)
             }
         }
 
         if ((target == "all" || target == "skland") && cfg.optJSONObject("skland")?.optBoolean("enabled", true) == true) {
-            val accs = cfg.optJSONObject("skland")?.optJSONArray("accounts") ?: JSONArray()
+            val skCfg = cfg.optJSONObject("skland")
+            val accs = skCfg?.optJSONArray("accounts") ?: JSONArray()
+            val enabledGames = jsonArrayToStringSet(skCfg?.optJSONArray("games"), listOf("arknights", "endfield"))
+            val scoreEnabled = skCfg?.optBoolean("score_checkin_enabled", true) ?: true
             if (accs.length() == 0) onLog("[${nowTime()}] [森空岛] 尚未配置账号，跳过")
             for (i in 0 until accs.length()) {
                 val acc = accs.optJSONObject(i) ?: continue
@@ -115,17 +163,18 @@ object CheckinEngine {
                 if (token.isEmpty()) continue
                 onStep("正在签到森空岛：$name...")
                 onLog("[${nowTime()}] [森空岛] 开始签到：$name")
-                runSklandAccount(name, token, results, onLog)
+                runSklandAccount(name, token, enabledGames, scoreEnabled, results, onLog)
             }
         }
 
-        var okCnt = 0; var alreadyCnt = 0; var failCnt = 0
+        var okCnt = 0; var alreadyCnt = 0; var skipCnt = 0; var failCnt = 0
         val summaryLines = mutableListOf<String>()
         for (i in 0 until results.length()) {
             val r = results.getJSONObject(i)
             when (r.optString("status")) {
                 "ok" -> okCnt++
                 "already" -> alreadyCnt++
+                "skipped" -> skipCnt++
                 else -> failCnt++
             }
             summaryLines.add("${r.optString("game")} (${r.optString("account")}): ${r.optString("detail")}")
@@ -133,7 +182,8 @@ object CheckinEngine {
         val title = if (results.length() == 0) {
             "未检测到有效账号，请先在「账号」页添加"
         } else {
-            "签到完成：成功 $okCnt · 已签 $alreadyCnt · 失败 $failCnt"
+            val skipPart = if (skipCnt > 0) " · 跳过 $skipCnt" else ""
+            "签到完成：成功 $okCnt · 已签 $alreadyCnt · 失败 $failCnt$skipPart"
         }
         if (results.length() > 0) {
             sendNotifications(cfg.optJSONObject("notify"), title, summaryLines.joinToString("\n"), onLog)
@@ -141,7 +191,126 @@ object CheckinEngine {
         return Pair(title, results)
     }
 
-    private fun runMiyousheAccount(name: String, cookie: String, out: JSONArray, onLog: (String) -> Unit) {
+    private fun parseCookieMap(cookie: String): Map<String, String> {
+        val map = mutableMapOf<String, String>()
+        cookie.split(";").forEach { part ->
+            val idx = part.indexOf('=')
+            if (idx > 0) {
+                val k = part.substring(0, idx).trim()
+                val v = part.substring(idx + 1).trim()
+                if (k.isNotEmpty()) map[k] = v
+            }
+        }
+        return map
+    }
+
+    private fun resolveStokenCookie(cookie: String): String? {
+        val jar = parseCookieMap(cookie)
+        val uid = listOf("stuid", "ltuid_v2", "ltuid", "account_id_v2", "account_id", "login_uid")
+            .firstNotNullOfOrNull { jar[it]?.takeIf { v -> v.isNotEmpty() } } ?: ""
+        var stoken = jar["stoken"]?.takeIf { it.isNotEmpty() }
+            ?: jar["stoken_v2"]?.takeIf { it.isNotEmpty() } ?: ""
+        val mid = listOf("mid", "ltmid_v2", "account_mid_v2")
+            .firstNotNullOfOrNull { jar[it]?.takeIf { v -> v.isNotEmpty() } } ?: ""
+
+        if (stoken.isEmpty() && !jar["login_ticket"].isNullOrEmpty() && uid.isNotEmpty()) {
+            try {
+                val ticket = URLEncoder.encode(jar["login_ticket"], "UTF-8")
+                val url = "$MYS_MULTI_TOKEN_URL?login_ticket=$ticket&token_types=3&uid=$uid"
+                val resp = httpJson("GET", url, mapOf("User-Agent" to "okhttp/4.9.3"))
+                if (resp.optInt("retcode", -1) == 0) {
+                    val list = resp.optJSONObject("data")?.optJSONArray("list")
+                    if (list != null) {
+                        for (i in 0 until list.length()) {
+                            val item = list.optJSONObject(i) ?: continue
+                            if (item.optString("name") == "stoken") {
+                                val t = item.optString("token", "").trim()
+                                if (t.isNotEmpty()) { stoken = t; break }
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+        if (stoken.isEmpty() || uid.isEmpty()) return null
+        return if (mid.isNotEmpty()) "stuid=$uid; stoken=$stoken; mid=$mid" else "stuid=$uid; stoken=$stoken"
+    }
+
+    private fun runMiyousheBbsSign(
+        name: String,
+        cookie: String,
+        bbsForums: Set<String>,
+        out: JSONArray,
+        onLog: (String) -> Unit
+    ) {
+        if (bbsForums.isEmpty()) return
+        val stokenCookie = resolveStokenCookie(cookie)
+        if (stokenCookie == null) {
+            addResult(
+                out,
+                "米游社",
+                "版区打卡",
+                name,
+                "skipped",
+                "Cookie 缺少 stoken（版区打卡需要含 stoken 的凭据，游戏签到不受影响）",
+                onLog
+            )
+            return
+        }
+        val deviceId = UUID.nameUUIDFromBytes(cookie.toByteArray(Charsets.UTF_8)).toString()
+        for (forum in MYS_FORUMS) {
+            if (forum.key !in bbsForums) continue
+            try {
+                Thread.sleep(Random.nextLong(600, 1200))
+                val bodyStr = JSONObject().put("gids", forum.gid).toString()
+                val headers = mapOf(
+                    "DS" to makeMysDs2(bodyStr, ""),
+                    "x-rpc-client_type" to "2",
+                    "x-rpc-app_version" to MYS_APP_VERSION,
+                    "x-rpc-sys_version" to "13",
+                    "x-rpc-channel" to "miyousheluodi",
+                    "x-rpc-device_id" to deviceId,
+                    "x-rpc-device_name" to "Xiaomi Mi 13",
+                    "x-rpc-device_model" to "Mi 13",
+                    "Referer" to "https://app.mihoyo.com",
+                    "User-Agent" to "okhttp/4.9.3",
+                    "Cookie" to stokenCookie
+                )
+                val resp = httpJson("POST", MYS_BBS_SIGN_URL, headers, bodyStr)
+                val rc = resp.optInt("retcode", -1)
+                val msg = resp.optString("message", "")
+                val pts = resp.optJSONObject("data")?.optInt("points", 0) ?: 0
+                when {
+                    rc == 0 -> {
+                        val detail = if (pts > 0) "版区打卡成功（+$pts 米游币）" else "版区打卡成功"
+                        addResult(out, "米游社", "${forum.name}·版区打卡", name, "ok", detail, onLog)
+                    }
+                    rc == 1008 || msg.contains("重复") || msg.contains("已签") || msg.contains("已打") ->
+                        addResult(out, "米游社", "${forum.name}·版区打卡", name, "already", msg.ifEmpty { "今日已完成版区打卡" }, onLog)
+                    rc == 1034 ->
+                        addResult(out, "米游社", "${forum.name}·版区打卡", name, "failed", "触发验证码风控(1034)，请手动在米游社 App 打开版区解除", onLog)
+                    rc == -100 -> {
+                        addResult(out, "米游社", "${forum.name}·版区打卡", name, "failed", "stoken 已失效，请重新获取含 stoken 的凭据", onLog)
+                        break
+                    }
+                    else ->
+                        addResult(out, "米游社", "${forum.name}·版区打卡", name, "failed", "错误($rc): $msg", onLog)
+                }
+            } catch (e: Exception) {
+                addResult(out, "米游社", "${forum.name}·版区打卡", name, "failed", "异常: ${e.message}", onLog)
+            }
+        }
+    }
+
+    private fun runMiyousheAccount(
+        name: String,
+        cookie: String,
+        enabledGames: Set<String>,
+        bbsEnabled: Boolean,
+        bbsForums: Set<String>,
+        out: JSONArray,
+        onLog: (String) -> Unit
+    ) {
         val baseHeaders = mapOf(
             "Cookie" to cookie,
             "User-Agent" to "Mozilla/5.0 (Linux; Android 13; Mobile) miHoYoBBS/$MYS_APP_VERSION",
@@ -155,42 +324,47 @@ object CheckinEngine {
             if (bindResp.optInt("retcode", -1) != 0) {
                 val msg = bindResp.optString("message", "Cookie 可能已失效")
                 addResult(out, "米游社", "角色绑定", name, "failed", msg, onLog)
-                return
-            }
-            val list = bindResp.optJSONObject("data")?.optJSONArray("list") ?: JSONArray()
-            if (list.length() == 0) {
-                addResult(out, "米游社", "全部游戏", name, "failed", "未找到绑定的国服游戏角色", onLog)
-                return
-            }
-            for (i in 0 until list.length()) {
-                val role = list.optJSONObject(i) ?: continue
-                val biz = role.optString("game_biz")
-                val g = MYS_GAMES.firstOrNull { it.gameBiz == biz } ?: continue
-                val uid = role.optString("game_uid")
-                val region = role.optString("region")
-                val nick = role.optString("nickname", uid)
-                val signHeaders = baseHeaders + mapOf(
-                    "DS" to makeMysDs(),
-                    "x-rpc-signgame" to g.signGame
-                )
-                val signUrl = "https://api-takumi.mihoyo.com/event/luna/${g.signGame}/sign"
-                val payload = JSONObject()
-                    .put("act_id", g.actId)
-                    .put("region", region)
-                    .put("uid", uid)
-                    .put("lang", "zh-cn")
-                    .toString()
-                val resp = httpJson("POST", signUrl, signHeaders, payload)
-                val code = resp.optInt("retcode", -1)
-                val msg = resp.optString("message", "")
-                when {
-                    code == 0 -> addResult(out, "米游社", g.name, "$name($nick)", "ok", "签到成功", onLog)
-                    code == -5003 -> addResult(out, "米游社", g.name, "$name($nick)", "already", "今日已签到", onLog)
-                    else -> addResult(out, "米游社", g.name, "$name($nick)", "failed", "错误($code): $msg", onLog)
+            } else {
+                val list = bindResp.optJSONObject("data")?.optJSONArray("list") ?: JSONArray()
+                if (list.length() == 0) {
+                    addResult(out, "米游社", "全部游戏", name, "failed", "未找到绑定的国服游戏角色", onLog)
+                } else {
+                    for (i in 0 until list.length()) {
+                        val role = list.optJSONObject(i) ?: continue
+                        val biz = role.optString("game_biz")
+                        val g = MYS_GAMES.firstOrNull { it.gameBiz == biz } ?: continue
+                        if (g.key !in enabledGames) continue
+                        val uid = role.optString("game_uid")
+                        val region = role.optString("region")
+                        val nick = role.optString("nickname", uid)
+                        val signHeaders = baseHeaders + mapOf(
+                            "DS" to makeMysDs(),
+                            "x-rpc-signgame" to g.signGame
+                        )
+                        val signUrl = "https://api-takumi.mihoyo.com/event/luna/${g.signGame}/sign"
+                        val payload = JSONObject()
+                            .put("act_id", g.actId)
+                            .put("region", region)
+                            .put("uid", uid)
+                            .put("lang", "zh-cn")
+                            .toString()
+                        val resp = httpJson("POST", signUrl, signHeaders, payload)
+                        val code = resp.optInt("retcode", -1)
+                        val msg = resp.optString("message", "")
+                        when {
+                            code == 0 -> addResult(out, "米游社", g.name, "$name($nick)", "ok", "签到成功", onLog)
+                            code == -5003 -> addResult(out, "米游社", g.name, "$name($nick)", "already", "今日已签到", onLog)
+                            else -> addResult(out, "米游社", g.name, "$name($nick)", "failed", "错误($code): $msg", onLog)
+                        }
+                    }
                 }
             }
         } catch (e: Exception) {
             addResult(out, "米游社", "全部游戏", name, "failed", "异常: ${e.message}", onLog)
+        }
+
+        if (bbsEnabled) {
+            runMiyousheBbsSign(name, cookie, bbsForums, out, onLog)
         }
     }
 
@@ -229,7 +403,14 @@ object CheckinEngine {
         ) + extraHeaders
     }
 
-    private fun runSklandAccount(name: String, token: String, out: JSONArray, onLog: (String) -> Unit) {
+    private fun runSklandAccount(
+        name: String,
+        token: String,
+        enabledGames: Set<String>,
+        scoreCheckinEnabled: Boolean,
+        out: JSONArray,
+        onLog: (String) -> Unit
+    ) {
         try {
             val did = UUID.randomUUID().toString()
             val grantResp = httpJson(
@@ -262,62 +443,91 @@ object CheckinEngine {
             val apps = bindResp.optJSONObject("data")?.optJSONArray("list") ?: JSONArray()
             if (apps.length() == 0) {
                 addResult(out, "森空岛", "绑定角色", name, "failed", "未找到绑定的游戏角色", onLog)
-                return
-            }
-            for (i in 0 until apps.length()) {
-                val app = apps.optJSONObject(i) ?: continue
-                val appCode = app.optString("appCode")
-                val binds = app.optJSONArray("bindingList") ?: continue
-                for (j in 0 until binds.length()) {
-                    val b = binds.optJSONObject(j) ?: continue
-                    val uid = b.optString("uid")
-                    val gameId = b.optString("channelMasterId").ifEmpty { b.optString("gameId").ifEmpty { "1" } }
-                    val nick = b.optString("nickName").ifEmpty { uid }
-                    if (appCode == "arknights") {
-                        val body = JSONObject().put("gameId", gameId).put("uid", uid).toString()
-                        val h = sklandSignHeaders(cred, signToken, "/api/v1/game/attendance", body, did)
-                        val r = httpJson("POST", SKLAND_ARKNIGHTS_SIGN_URL, h, body)
-                        val rc = r.optInt("code", -1)
-                        val msg = r.optString("message", "")
-                        when {
-                            rc == 0 -> addResult(out, "森空岛", "明日方舟", "$name($nick)", "ok", "签到成功", onLog)
-                            msg.contains("重复") || msg.contains("已签到") ->
-                                addResult(out, "森空岛", "明日方舟", "$name($nick)", "already", "今日已签到", onLog)
-                            else -> addResult(out, "森空岛", "明日方舟", "$name($nick)", "failed", "错误($rc): $msg", onLog)
-                        }
-                    } else if (appCode == "endfield") {
-                        val subRoles = b.optJSONArray("roles")
-                        val roleList = mutableListOf<JSONObject>()
-                        if (subRoles != null && subRoles.length() > 0) {
-                            for (k in 0 until subRoles.length()) {
-                                subRoles.optJSONObject(k)?.let { roleList.add(it) }
-                            }
-                        } else {
-                            roleList.add(b)
-                        }
-                        for (roleObj in roleList) {
-                            val roleId = roleObj.optString("roleId").ifEmpty { uid }
-                            val serverId = roleObj.optString("serverId").ifEmpty { b.optString("channelMasterId").ifEmpty { "1" } }
-                            val rNick = roleObj.optString("nickname").ifEmpty { roleObj.optString("nickName").ifEmpty { nick } }
-                            val h = sklandSignHeaders(
-                                cred,
-                                signToken,
-                                "/api/v1/game/endfield/attendance",
-                                "",
-                                "",
-                                platform = "3",
-                                extraHeaders = mapOf("sk-game-role" to "3_${roleId}_${serverId}")
-                            )
-                            val r = httpJson("POST", SKLAND_ENDFIELD_SIGN_URL, h, "")
+            } else {
+                for (i in 0 until apps.length()) {
+                    val app = apps.optJSONObject(i) ?: continue
+                    val appCode = app.optString("appCode")
+                    if (appCode !in enabledGames) continue
+                    val binds = app.optJSONArray("bindingList") ?: continue
+                    for (j in 0 until binds.length()) {
+                        val b = binds.optJSONObject(j) ?: continue
+                        val uid = b.optString("uid")
+                        val gameId = b.optString("channelMasterId").ifEmpty { b.optString("gameId").ifEmpty { "1" } }
+                        val nick = b.optString("nickName").ifEmpty { uid }
+                        if (appCode == "arknights") {
+                            val body = JSONObject().put("gameId", gameId).put("uid", uid).toString()
+                            val h = sklandSignHeaders(cred, signToken, "/api/v1/game/attendance", body, did)
+                            val r = httpJson("POST", SKLAND_ARKNIGHTS_SIGN_URL, h, body)
                             val rc = r.optInt("code", -1)
                             val msg = r.optString("message", "")
                             when {
-                                rc == 0 -> addResult(out, "森空岛", "明日方舟：终末地", "$name($rNick)", "ok", "签到成功", onLog)
+                                rc == 0 -> addResult(out, "森空岛", "明日方舟", "$name($nick)", "ok", "签到成功", onLog)
                                 msg.contains("重复") || msg.contains("已签到") ->
-                                    addResult(out, "森空岛", "明日方舟：终末地", "$name($rNick)", "already", "今日已签到", onLog)
-                                else -> addResult(out, "森空岛", "明日方舟：终末地", "$name($rNick)", "failed", "错误($rc): $msg", onLog)
+                                    addResult(out, "森空岛", "明日方舟", "$name($nick)", "already", "今日已签到", onLog)
+                                else -> addResult(out, "森空岛", "明日方舟", "$name($nick)", "failed", "错误($rc): $msg", onLog)
+                            }
+                        } else if (appCode == "endfield") {
+                            val subRoles = b.optJSONArray("roles")
+                            val roleList = mutableListOf<JSONObject>()
+                            if (subRoles != null && subRoles.length() > 0) {
+                                for (k in 0 until subRoles.length()) {
+                                    subRoles.optJSONObject(k)?.let { roleList.add(it) }
+                                }
+                            } else {
+                                roleList.add(b)
+                            }
+                            for (roleObj in roleList) {
+                                val roleId = roleObj.optString("roleId").ifEmpty { uid }
+                                val serverId = roleObj.optString("serverId").ifEmpty { b.optString("channelMasterId").ifEmpty { "1" } }
+                                val rNick = roleObj.optString("nickname").ifEmpty { roleObj.optString("nickName").ifEmpty { nick } }
+                                val h = sklandSignHeaders(
+                                    cred,
+                                    signToken,
+                                    "/api/v1/game/endfield/attendance",
+                                    "",
+                                    "",
+                                    platform = "3",
+                                    extraHeaders = mapOf("sk-game-role" to "3_${roleId}_${serverId}")
+                                )
+                                val r = httpJson("POST", SKLAND_ENDFIELD_SIGN_URL, h, "")
+                                val rc = r.optInt("code", -1)
+                                val msg = r.optString("message", "")
+                                when {
+                                    rc == 0 -> addResult(out, "森空岛", "明日方舟：终末地", "$name($rNick)", "ok", "签到成功", onLog)
+                                    msg.contains("重复") || msg.contains("已签到") ->
+                                        addResult(out, "森空岛", "明日方舟：终末地", "$name($rNick)", "already", "今日已签到", onLog)
+                                    else -> addResult(out, "森空岛", "明日方舟：终末地", "$name($rNick)", "failed", "错误($rc): $msg", onLog)
+                                }
                             }
                         }
+                    }
+                }
+            }
+
+            if (scoreCheckinEnabled) {
+                for (sg in SKLAND_SCORE_GAMES) {
+                    if (sg.key !in enabledGames) continue
+                    try {
+                        Thread.sleep(Random.nextLong(500, 1000))
+                        val body = JSONObject().put("gameId", sg.gameId).toString()
+                        val h = sklandSignHeaders(cred, signToken, "/api/v1/score/checkin", body, did, platform = "1")
+                        val r = httpJson("POST", SKLAND_SCORE_CHECKIN_URL, h, body)
+                        val rc = r.optInt("code", -1)
+                        val msg = r.optString("message", "")
+                        val data = r.optJSONObject("data")
+                        when {
+                            rc == 0 -> {
+                                val sc = data?.optInt("score", 0) ?: 0
+                                val detail = if (sc > 0) "登岛检票成功（+$sc 积分）" else "登岛检票成功"
+                                addResult(out, "森空岛", "${sg.name}·登岛检票", name, "ok", detail, onLog)
+                            }
+                            msg.contains("重复") || msg.contains("已签到") || msg.contains("已经") || msg.contains("检票") ->
+                                addResult(out, "森空岛", "${sg.name}·登岛检票", name, "already", msg.ifEmpty { "今日已完成登岛检票" }, onLog)
+                            else ->
+                                addResult(out, "森空岛", "${sg.name}·登岛检票", name, "failed", "错误($rc): $msg", onLog)
+                        }
+                    } catch (e: Exception) {
+                        addResult(out, "森空岛", "${sg.name}·登岛检票", name, "failed", "异常: ${e.message}", onLog)
                     }
                 }
             }

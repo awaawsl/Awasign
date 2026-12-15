@@ -362,9 +362,22 @@ html[data-theme="light"] .tabbar { background: rgba(255,255,255,.9); }
         <label class="switch"><input type="checkbox" id="mys-enabled" onchange="togglePlat('mihoyo')"><span class="slider"></span></label>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
-        <button class="btn btn-primary btn-sm" onclick="nativeLogin('mihoyo')">📱 官方登录</button>
+        <button class="btn btn-primary btn-sm" onclick="openMysQrModal()">📷 扫码登录 (含stoken)</button>
+        <button class="btn btn-sm" onclick="nativeLogin('mihoyo')">🌐 网页登录</button>
         <button class="btn btn-sm" onclick="openAccModal('mihoyo')" data-i18n="add_acc">+ 手动添加</button>
         <button class="btn btn-sm" onclick="triggerImport('merge')" data-i18n="import_pc">📥 导入电脑版配置</button>
+      </div>
+      <div style="margin-bottom:10px;padding:10px 12px;border-radius:12px;background:rgba(138,180,248,.10);border:1px solid rgba(138,180,248,.24);font-size:12px;line-height:1.65;color:var(--text);">
+        <strong style="color:#8ab4f8;">💡 登录方式提示：</strong><br>
+        • <b>扫码登录（推荐）</b>：同时获取游戏签到与版区打卡所需的完整 <code style="font-family:monospace;">stoken</code>；单台手机可截图二维码后，在米游社 App「扫一扫 → 相册」中识别登录。<br>
+        • <b>网页登录</b>：仅支持游戏每日签到，不含 <code style="font-family:monospace;">stoken</code>（版区打卡将自动跳过）。
+      </div>
+      <div class="row-between" style="margin-bottom:10px;padding:8px 0;border-top:1px solid var(--border);border-bottom:1px solid var(--border);">
+        <div>
+          <div style="font-size:13.5px;font-weight:500;">米游社版区打卡（米游币）</div>
+          <div style="font-size:11.5px;color:var(--muted);">需使用「扫码登录」获取含 stoken 的凭据（缺少时自动跳过，不影响游戏签到）</div>
+        </div>
+        <label class="switch"><input type="checkbox" id="mys-bbs-enabled" onchange="toggleExtra('mihoyo')"><span class="slider"></span></label>
       </div>
       <div id="mys-list"></div>
     </div>
@@ -381,6 +394,13 @@ html[data-theme="light"] .tabbar { background: rgba(255,255,255,.9); }
         <button class="btn btn-primary btn-sm" onclick="nativeLogin('skland')">📱 官方登录</button>
         <button class="btn btn-sm" onclick="openAccModal('skland')" data-i18n="add_acc">+ 手动添加</button>
         <button class="btn btn-sm" onclick="triggerImport('merge')" data-i18n="import_pc">📥 导入电脑版配置</button>
+      </div>
+      <div class="row-between" style="margin-bottom:10px;padding:8px 0;border-top:1px solid var(--border);border-bottom:1px solid var(--border);">
+        <div>
+          <div style="font-size:13.5px;font-weight:500;">森空岛登岛检票（积分签到）</div>
+          <div style="font-size:11.5px;color:var(--muted);">同步执行明日方舟 / 终末地平台登岛检票</div>
+        </div>
+        <label class="switch"><input type="checkbox" id="sk-score-enabled" onchange="toggleExtra('skland')"><span class="slider"></span></label>
       </div>
       <div id="sk-list"></div>
     </div>
@@ -457,7 +477,7 @@ html[data-theme="light"] .tabbar { background: rgba(255,255,255,.9); }
       <div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <span style="font-size:20px;font-weight:700;">AwaSign</span>
-          <span id="ab-ver" style="font-size:11.5px;padding:2px 8px;border-radius:999px;background:rgba(138,180,248,.16);color:#8ab4f8;font-weight:600;">v1.3.4-android</span>
+          <span id="ab-ver" style="font-size:11.5px;padding:2px 8px;border-radius:999px;background:rgba(138,180,248,.16);color:#8ab4f8;font-weight:600;">v1.3.5-android</span>
         </div>
         <div style="font-size:12.5px;color:var(--muted);margin-top:4px;" data-i18n="ab_desc">手机端轻量 PWA · 支持添加到主屏幕全屏运行</div>
       </div>
@@ -466,8 +486,8 @@ html[data-theme="light"] .tabbar { background: rgba(255,255,255,.9); }
     <div class="card">
       <div class="card-title" style="margin-bottom:8px;" data-i18n="ab_games">支持游戏</div>
       <div style="font-size:13px;color:var(--muted);line-height:1.75;">
-        <strong style="color:var(--text);">◈ 米游社：</strong>原神 · 崩坏：星穹铁道 · 绝区零 · 崩坏3 · 未定事件簿 · 崩坏学园2<br>
-        <strong style="color:var(--text);">◇ 森空岛：</strong>明日方舟 · 明日方舟：终末地
+        <strong style="color:var(--text);">◈ 米游社：</strong>原神 · 崩坏：星穹铁道 · 绝区零 · 崩坏3 · 未定事件簿 · 崩坏学园2（含社区版区打卡）<br>
+        <strong style="color:var(--text);">◇ 森空岛：</strong>明日方舟 · 明日方舟：终末地（含登岛检票）
       </div>
     </div>
 
@@ -512,6 +532,33 @@ html[data-theme="light"] .tabbar { background: rgba(255,255,255,.9); }
     <div style="display:flex;gap:10px;justify-content:flex-end;">
       <button class="btn" onclick="closeAccModal()" data-i18n="cancel">取消</button>
       <button class="btn btn-primary" onclick="confirmAccModal()" data-i18n="save_btn">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- Miyoushe QR Login Bottom Sheet -->
+<div class="mask" id="qr-mask" onclick="if(event.target===this)closeMysQrModal()">
+  <div class="sheet">
+    <div class="sheet-title">米游社扫码登录（一键获取 stoken）</div>
+    <div class="field">
+      <label>账号备注名称</label>
+      <input class="input" id="qr-name" value="米游社主号" placeholder="例如：米游社主号">
+    </div>
+    <div style="display:flex;flex-direction:column;align-items:center;gap:10px;margin:10px 0 14px;">
+      <div id="qr-box" style="width:196px;height:196px;border-radius:14px;background:#fff;padding:8px;display:flex;align-items:center;justify-content:center;overflow:hidden;">
+        <span style="color:#666;font-size:13px;">正在生成二维码...</span>
+      </div>
+      <div id="qr-status" style="font-size:13px;color:var(--muted);text-align:center;">请使用米游社 App 扫描上方二维码</div>
+      <div style="width:100%;box-sizing:border-box;padding:10px 12px;border-radius:12px;background:rgba(138,180,248,.10);border:1px solid rgba(138,180,248,.24);font-size:12px;color:var(--text);line-height:1.65;">
+        <strong style="color:#8ab4f8;">📱 单台手机扫码步骤：</strong><br>
+        1. 截取当前屏幕保存上方二维码；<br>
+        2. 打开米游社 App，点击「扫一扫 → 相册」选择刚截的图并确认登录；<br>
+        3. 切回 AwaSign，将自动保存含 <code style="font-family:monospace;">stoken</code> 的完整凭据（同时支持游戏签到与版区打卡）。
+      </div>
+    </div>
+    <div style="display:flex;gap:10px;justify-content:flex-end;">
+      <button class="btn" onclick="refreshMysQr()">刷新二维码</button>
+      <button class="btn btn-primary" onclick="closeMysQrModal()">关闭</button>
     </div>
   </div>
 </div>
@@ -599,8 +646,8 @@ const I18N = {
 };
 
 let state = {
-  mihoyo: { enabled: true, accounts: [] },
-  skland: { enabled: true, accounts: [] },
+  mihoyo: { enabled: true, games: ["genshin","starrail","zzz","bh3","nxx"], bbs_signin_enabled: true, bbs_forums: ["genshin","starrail","zzz","bh3","nxx","dby"], accounts: [] },
+  skland: { enabled: true, games: ["arknights","endfield"], score_checkin_enabled: true, accounts: [] },
   notify: { serverchan_key: "", pushplus_token: "", bark_url: "", webhook_url: "" },
   ui: { language: "zh-CN", nickname: "旅人", theme: "dark", auto_checkin_on_start: false }
 };
@@ -654,8 +701,12 @@ function renderAll() {
   document.getElementById("ui-nick").value = state.ui.nickname || "";
   document.getElementById("ui-dark").checked = (state.ui.theme || "dark") === "dark";
   document.getElementById("ui-auto").checked = !!state.ui.auto_checkin_on_start;
+  if (typeof state.mihoyo.bbs_signin_enabled === "undefined") state.mihoyo.bbs_signin_enabled = true;
+  if (typeof state.skland.score_checkin_enabled === "undefined") state.skland.score_checkin_enabled = true;
   document.getElementById("mys-enabled").checked = !!state.mihoyo.enabled;
+  document.getElementById("mys-bbs-enabled").checked = !!state.mihoyo.bbs_signin_enabled;
   document.getElementById("sk-enabled").checked = !!state.skland.enabled;
+  document.getElementById("sk-score-enabled").checked = !!state.skland.score_checkin_enabled;
   document.getElementById("cnt-mys").textContent = state.mihoyo.accounts.length;
   document.getElementById("cnt-sk").textContent = state.skland.accounts.length;
   document.getElementById("n-sc").value = state.notify.serverchan_key || "";
@@ -707,6 +758,11 @@ function onThemeToggle() {
 function onAutoToggle() { state.ui.auto_checkin_on_start = document.getElementById("ui-auto").checked; saveConfig(true); }
 function togglePlat(plat) {
   state[plat].enabled = document.getElementById(plat === "mihoyo" ? "mys-enabled" : "sk-enabled").checked;
+  saveConfig(true);
+}
+function toggleExtra(plat) {
+  if (plat === "mihoyo") state.mihoyo.bbs_signin_enabled = document.getElementById("mys-bbs-enabled").checked;
+  else state.skland.score_checkin_enabled = document.getElementById("sk-score-enabled").checked;
   saveConfig(true);
 }
 
@@ -882,6 +938,92 @@ async function init() {
   }
 }
 init();
+
+let mysQrSid = "";
+let mysQrTimer = null;
+
+function openMysQrModal() {
+  document.getElementById("qr-name").value = "米游社主号";
+  document.getElementById("qr-mask").classList.add("show");
+  refreshMysQr();
+}
+
+function closeMysQrModal() {
+  clearInterval(mysQrTimer);
+  mysQrTimer = null;
+  mysQrSid = "";
+  document.getElementById("qr-mask").classList.remove("show");
+}
+
+function refreshMysQr() {
+  clearInterval(mysQrTimer);
+  mysQrTimer = null;
+  mysQrSid = "";
+  const box = document.getElementById("qr-box");
+  const st = document.getElementById("qr-status");
+  box.innerHTML = `<span style="color:#666;font-size:13px;">正在生成二维码...</span>`;
+  st.style.color = "var(--muted)";
+  st.textContent = "正在向米游社请求登录二维码...";
+  if (window.AwaAndroid && typeof window.AwaAndroid.createMysQr === "function") {
+    window.AwaAndroid.createMysQr();
+  } else {
+    box.innerHTML = `<span style="color:#ef4444;font-size:12.5px;">请在 Android 客户端内使用扫码登录</span>`;
+    st.textContent = "当前环境不支持原生扫码接口";
+  }
+}
+
+window.onMysQrCreated = function(d) {
+  const box = document.getElementById("qr-box");
+  const st = document.getElementById("qr-status");
+  if (!d || !d.ok) {
+    box.innerHTML = `<span style="color:#ef4444;font-size:13px;">获取失败</span>`;
+    st.style.color = "#f87171";
+    st.textContent = (d && d.message) || "生成二维码失败，请点击刷新重试";
+    return;
+  }
+  mysQrSid = d.session_id;
+  box.innerHTML = d.qr_svg;
+  const svg = box.querySelector("svg");
+  if (svg) { svg.style.width = "100%"; svg.style.height = "100%"; }
+  st.style.color = "var(--muted)";
+  st.textContent = "等待米游社 App 扫码...";
+  clearInterval(mysQrTimer);
+  mysQrTimer = setInterval(() => {
+    if (!mysQrSid) return;
+    const remark = (document.getElementById("qr-name").value || "").trim();
+    window.AwaAndroid.pollMysQr(mysQrSid, remark);
+  }, 2200);
+};
+
+window.onMysQrPolled = function(d) {
+  if (!d) return;
+  const st = document.getElementById("qr-status");
+  if (d.status === "waiting") {
+    st.style.color = "var(--muted)";
+    st.textContent = "等待米游社 App 扫码...";
+  } else if (d.status === "scanned") {
+    st.style.color = "#fbbf24";
+    st.textContent = "已扫码！请在米游社 App 中点击「确认登录」";
+  } else if (d.status === "confirmed") {
+    clearInterval(mysQrTimer);
+    mysQrTimer = null;
+    mysQrSid = "";
+    st.style.color = "#34d399";
+    st.textContent = "登录成功！已自动保存含 stoken 的完整凭据";
+    if (d.config) {
+      state = Object.assign(state, d.config);
+      renderAll();
+    }
+    toast("米游社扫码登录成功（已含 stoken）");
+    setTimeout(closeMysQrModal, 900);
+  } else if (d.status === "expired") {
+    clearInterval(mysQrTimer);
+    mysQrTimer = null;
+    mysQrSid = "";
+    st.style.color = "#f87171";
+    st.textContent = d.message || "二维码已过期，请点击刷新";
+  }
+};
 </script>
 </body>
 </html>

@@ -8,11 +8,20 @@
       "bh3",
       "nxx"
     ],
+    "bbs_signin_enabled": true,
+    "bbs_forums": [
+      "genshin",
+      "starrail",
+      "zzz",
+      "bh3",
+      "nxx",
+      "dby"
+    ],
     "act_id_overrides": {},
     "accounts": [
       {
         "name": "米游社主号",
-        "cookie": "在此粘贴你的米游社 Cookie（包含 cookie_token_v2 / account_id_v2 等字段）"
+        "cookie": "在此粘贴你的米游社 Cookie（游戏签到需 cookie_token_v2，版区打卡另需 stoken）"
       }
     ]
   },
@@ -22,6 +31,7 @@
       "arknights",
       "endfield"
     ],
+    "score_checkin_enabled": true,
     "accounts": [
       {
         "name": "森空岛主号",

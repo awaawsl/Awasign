@@ -61,10 +61,26 @@ DEFAULT_RETRIES = 3
 # 米游社客户端版本与 Salt（如未来官方更新，可在 config.json 中覆盖）
 MYS_APP_VERSION = "2.71.1"
 MYS_SALT_WEB = "jEpJb9rRARU2rXDA9qYbZ3selxkuct9a"
+MYS_SALT_6X = "t0qEgfub6cvueAPgR5m9aQWWVciEer7v"
 
 MYS_BINDING_URL = (
     "https://api-takumi.mihoyo.com/binding/api/getUserGameRolesByCookie"
 )
+MYS_BBS_SIGN_URL = "https://bbs-api.miyoushe.com/apihub/app/api/signIn"
+MYS_MULTI_TOKEN_URL = (
+    "https://api-takumi.mihoyo.com/auth/api/getMultiTokenByLoginTicket"
+)
+
+# 米游社社区版区打卡配置 (gids)
+MYS_FORUMS: Dict[str, Dict[str, Any]] = {
+    "genshin": {"name": "原神", "gid": 2},
+    "starrail": {"name": "崩坏：星穹铁道", "gid": 6},
+    "zzz": {"name": "绝区零", "gid": 8},
+    "bh3": {"name": "崩坏3", "gid": 1},
+    "nxx": {"name": "未定事件簿", "gid": 4},
+    "bh2": {"name": "崩坏学园2", "gid": 3},
+    "dby": {"name": "大别野", "gid": 5},
+}
 
 # 米游社各游戏签到配置（act_id 支持在 config.json 的 mihoyo.act_id_overrides 中覆盖）
 MYS_GAMES: Dict[str, Dict[str, str]] = {
@@ -125,6 +141,13 @@ SKLAND_CRED_URL = "https://zonai.skland.com/web/v1/user/auth/generate_cred_by_co
 SKLAND_BINDING_URL = "https://zonai.skland.com/api/v1/game/player/binding"
 SKLAND_ARKNIGHTS_SIGN_URL = "https://zonai.skland.com/api/v1/game/attendance"
 SKLAND_ENDFIELD_SIGN_URL = "https://zonai.skland.com/api/v1/game/endfield/attendance"
+SKLAND_SCORE_CHECKIN_URL = "https://zonai.skland.com/api/v1/score/checkin"
+
+# 森空岛登岛检票（平台积分签到）各版区 gameId
+SKLAND_SCORE_GAMES: Dict[str, Dict[str, str]] = {
+    "arknights": {"game_id": "1", "name": "明日方舟"},
+    "endfield": {"game_id": "3", "name": "明日方舟：终末地"},
+}
 
 
 # =============================================================================
@@ -222,6 +245,7 @@ class CheckinResult:
             "成功": "✅",
             "已签到": "☑️",
             "风控/验证码": "⚠️",
+            "跳过": "⏭️",
             "失败": "❌",
         }.get(self.status, "•")
         return (
@@ -245,13 +269,23 @@ class MiyousheClient:
         act_id_overrides: Optional[Dict[str, str]] = None,
         app_version: str = MYS_APP_VERSION,
         salt_web: str = MYS_SALT_WEB,
+        bbs_signin_enabled: bool = True,
+        bbs_forums: Optional[List[str]] = None,
+        salt_6x: str = MYS_SALT_6X,
     ) -> None:
         self.cookie = cookie.strip()
         self.account_name = account_name
-        self.enabled_games = enabled_games or list(MYS_GAMES.keys())
+        self.enabled_games = enabled_games if enabled_games is not None else list(MYS_GAMES.keys())
         self.act_id_overrides = act_id_overrides or {}
         self.app_version = app_version
         self.salt_web = salt_web
+        self.bbs_signin_enabled = bool(bbs_signin_enabled)
+        self.bbs_forums = (
+            bbs_forums
+            if bbs_forums is not None
+            else ["genshin", "starrail", "zzz", "bh3", "nxx", "dby"]
+        )
+        self.salt_6x = salt_6x
         # 基于 Cookie 生成稳定 device_id，避免每次请求变化触发风控
         self.device_id = str(uuid.uuid3(uuid.NAMESPACE_URL, self.cookie))
 
@@ -261,6 +295,191 @@ class MiyousheClient:
         r = "".join(random.choices(string.ascii_lowercase + string.digits, k=6))
         c = md5_hex(f"salt={self.salt_web}&t={t}&r={r}")
         return f"{t},{r},{c}"
+
+    def generate_ds2(self, body_str: str = "", query_str: str = "") -> str:
+        """生成米游社 App 端 DS2 签名（用于版区打卡等社区接口）。"""
+        t = str(int(time.time()))
+        r = str(random.randint(100001, 200000))
+        c = md5_hex(f"salt={self.salt_6x}&t={t}&r={r}&b={body_str}&q={query_str}")
+        return f"{t},{r},{c}"
+
+    def _parse_cookie(self) -> Dict[str, str]:
+        jar: Dict[str, str] = {}
+        for part in self.cookie.split(";"):
+            if "=" in part:
+                k, v = part.split("=", 1)
+                k = k.strip()
+                v = v.strip()
+                if k:
+                    jar[k] = v
+        return jar
+
+    def _resolve_stoken_cookie(self) -> Optional[str]:
+        """解析或通过 login_ticket 换取版区打卡所需的 stoken Cookie。"""
+        jar = self._parse_cookie()
+        uid = (
+            jar.get("stuid")
+            or jar.get("ltuid_v2")
+            or jar.get("ltuid")
+            or jar.get("account_id_v2")
+            or jar.get("account_id")
+            or jar.get("login_uid")
+            or ""
+        )
+        stoken = jar.get("stoken") or jar.get("stoken_v2") or ""
+        mid = jar.get("mid") or jar.get("ltmid_v2") or jar.get("account_mid_v2") or ""
+
+        if not stoken and jar.get("login_ticket") and uid:
+            try:
+                resp = http_json(
+                    "GET",
+                    MYS_MULTI_TOKEN_URL,
+                    headers={"User-Agent": "okhttp/4.9.3"},
+                    params={
+                        "login_ticket": jar["login_ticket"],
+                        "token_types": "3",
+                        "uid": uid,
+                    },
+                )
+                if resp.get("retcode") == 0:
+                    for item in resp.get("data", {}).get("list", []) or []:
+                        if item.get("name") == "stoken" and item.get("token"):
+                            stoken = str(item["token"]).strip()
+                            break
+            except Exception as exc:
+                logger.debug("通过 login_ticket 换取 stoken 失败: %s", exc)
+
+        if not stoken or not uid:
+            return None
+        parts = [f"stuid={uid}", f"stoken={stoken}"]
+        if mid:
+            parts.append(f"mid={mid}")
+        return "; ".join(parts)
+
+    def _bbs_headers(self, stoken_cookie: str, body_str: str) -> Dict[str, str]:
+        return {
+            "DS": self.generate_ds2(body_str=body_str, query_str=""),
+            "x-rpc-client_type": "2",
+            "x-rpc-app_version": self.app_version,
+            "x-rpc-sys_version": "13",
+            "x-rpc-channel": "miyousheluodi",
+            "x-rpc-device_id": self.device_id,
+            "x-rpc-device_name": "Xiaomi Mi 13",
+            "x-rpc-device_model": "Mi 13",
+            "Referer": "https://app.mihoyo.com",
+            "User-Agent": "okhttp/4.9.3",
+            "Cookie": stoken_cookie,
+        }
+
+    def run_bbs_signin(self) -> List[CheckinResult]:
+        """执行米游社社区各版区打卡（获取米游币与版区经验）。"""
+        if not self.bbs_signin_enabled or not self.bbs_forums:
+            return []
+
+        stoken_cookie = self._resolve_stoken_cookie()
+        if not stoken_cookie:
+            return [
+                CheckinResult(
+                    "米游社",
+                    self.account_name,
+                    "版区打卡",
+                    "米游社社区",
+                    "跳过",
+                    "Cookie 缺少 stoken（版区打卡需要含 stoken 的凭据，游戏签到不受影响）",
+                )
+            ]
+
+        results: List[CheckinResult] = []
+        for forum_key in self.bbs_forums:
+            forum = MYS_FORUMS.get(forum_key)
+            if not forum:
+                logger.warning("未知的米游社版区标识：%s，已跳过", forum_key)
+                continue
+            forum_name = forum["name"]
+            gid = int(forum["gid"])
+            body_str = json.dumps({"gids": gid}, separators=(",", ":"))
+
+            time.sleep(random.uniform(0.8, 1.6))
+            try:
+                resp = http_json(
+                    "POST",
+                    MYS_BBS_SIGN_URL,
+                    headers=self._bbs_headers(stoken_cookie, body_str),
+                    raw_body=body_str,
+                )
+                retcode = resp.get("retcode")
+                msg = str(resp.get("message", ""))
+                data = resp.get("data") or {}
+                if retcode == 0:
+                    points = data.get("points", 0)
+                    detail = f"版区打卡成功（+{points} 米游币）" if points else "版区打卡成功"
+                    results.append(
+                        CheckinResult(
+                            "米游社",
+                            self.account_name,
+                            f"{forum_name}·版区打卡",
+                            "米游社社区",
+                            "成功",
+                            detail,
+                        )
+                    )
+                elif retcode == 1008 or "重复" in msg or "已签" in msg or "已打" in msg:
+                    results.append(
+                        CheckinResult(
+                            "米游社",
+                            self.account_name,
+                            f"{forum_name}·版区打卡",
+                            "米游社社区",
+                            "已签到",
+                            msg or "今日已完成版区打卡",
+                        )
+                    )
+                elif retcode == 1034:
+                    results.append(
+                        CheckinResult(
+                            "米游社",
+                            self.account_name,
+                            f"{forum_name}·版区打卡",
+                            "米游社社区",
+                            "风控/验证码",
+                            "触发验证码风控 (retcode=1034)，请手动在米游社 App 打开版区解除",
+                        )
+                    )
+                elif retcode == -100:
+                    results.append(
+                        CheckinResult(
+                            "米游社",
+                            self.account_name,
+                            f"{forum_name}·版区打卡",
+                            "米游社社区",
+                            "失败",
+                            "stoken 已失效，请重新获取含 stoken 的米游社凭据",
+                        )
+                    )
+                    break
+                else:
+                    results.append(
+                        CheckinResult(
+                            "米游社",
+                            self.account_name,
+                            f"{forum_name}·版区打卡",
+                            "米游社社区",
+                            "失败",
+                            f"retcode={retcode}, msg={msg or '未知错误'}",
+                        )
+                    )
+            except Exception as exc:
+                results.append(
+                    CheckinResult(
+                        "米游社",
+                        self.account_name,
+                        f"{forum_name}·版区打卡",
+                        "米游社社区",
+                        "失败",
+                        str(exc),
+                    )
+                )
+        return results
 
     def _base_headers(self, sign_game: Optional[str] = None, referer: str = "https://act.mihoyo.com/") -> Dict[str, str]:
         headers = {
@@ -454,6 +673,9 @@ class MiyousheClient:
                         )
                     )
 
+        if self.bbs_signin_enabled:
+            results.extend(self.run_bbs_signin())
+
         return results
 
     @staticmethod
@@ -485,11 +707,13 @@ class SklandClient:
         token: str,
         account_name: str = "默认账号",
         enabled_games: Optional[List[str]] = None,
+        score_checkin_enabled: bool = True,
     ) -> None:
         self.token = self._extract_token(token)
         self.account_name = account_name
         # 可选: ["arknights", "endfield"]，为空表示全部
         self.enabled_games = enabled_games or ["arknights", "endfield"]
+        self.score_checkin_enabled = bool(score_checkin_enabled)
         self.cred: str = ""
         self.sign_token: str = ""
         self.did: str = str(uuid.uuid4())
@@ -684,6 +908,47 @@ class SklandClient:
             "森空岛", self.account_name, "明日方舟：终末地", role_label, "失败", f"code={code}, msg={msg}"
         )
 
+    def _score_checkin(self, game_key: str) -> Optional[CheckinResult]:
+        """森空岛登岛检票（平台社区积分签到，与游戏角色签到独立）。"""
+        info = SKLAND_SCORE_GAMES.get(game_key)
+        if not info:
+            return None
+        game_id = info["game_id"]
+        game_name = info["name"]
+        body_str = json.dumps({"gameId": game_id}, separators=(",", ":"))
+        headers = self._signed_headers(
+            SKLAND_SCORE_CHECKIN_URL, "POST", body_str=body_str, platform="1"
+        )
+        resp = http_json(
+            "POST", SKLAND_SCORE_CHECKIN_URL, headers=headers, raw_body=body_str
+        )
+        code = resp.get("code")
+        msg = str(resp.get("message", ""))
+        data = resp.get("data") or {}
+        if code == 0:
+            score = data.get("score") or data.get("point") or data.get("points")
+            detail = f"登岛检票成功（+{score} 积分）" if score else "登岛检票成功"
+            return CheckinResult(
+                "森空岛", self.account_name, f"{game_name}·登岛检票", "森空岛社区", "成功", detail
+            )
+        if "重复" in msg or "已签到" in msg or "已经" in msg or "检票" in msg:
+            return CheckinResult(
+                "森空岛",
+                self.account_name,
+                f"{game_name}·登岛检票",
+                "森空岛社区",
+                "已签到",
+                msg or "今日已完成登岛检票",
+            )
+        return CheckinResult(
+            "森空岛",
+            self.account_name,
+            f"{game_name}·登岛检票",
+            "森空岛社区",
+            "失败",
+            f"code={code}, msg={msg}",
+        )
+
     def run(self) -> List[CheckinResult]:
         results: List[CheckinResult] = []
         try:
@@ -712,6 +977,28 @@ class SklandClient:
                     results.append(
                         CheckinResult(
                             "森空岛", self.account_name, app_code, "-", "失败", str(exc)
+                        )
+                    )
+
+        if self.score_checkin_enabled:
+            for game_key in self.enabled_games:
+                if game_key not in SKLAND_SCORE_GAMES:
+                    continue
+                time.sleep(random.uniform(0.6, 1.4))
+                try:
+                    res = self._score_checkin(game_key)
+                    if res:
+                        results.append(res)
+                except Exception as exc:
+                    gname = SKLAND_SCORE_GAMES[game_key]["name"]
+                    results.append(
+                        CheckinResult(
+                            "森空岛",
+                            self.account_name,
+                            f"{gname}·登岛检票",
+                            "森空岛社区",
+                            "失败",
+                            str(exc),
                         )
                     )
 
@@ -808,17 +1095,20 @@ CONFIG_TEMPLATE: Dict[str, Any] = {
     "mihoyo": {
         "enabled": True,
         "games": ["genshin", "starrail", "zzz", "bh3", "nxx"],
+        "bbs_signin_enabled": True,
+        "bbs_forums": ["genshin", "starrail", "zzz", "bh3", "nxx", "dby"],
         "act_id_overrides": {},
         "accounts": [
             {
                 "name": "米游社主号",
-                "cookie": "在此粘贴你的米游社 Cookie（包含 cookie_token_v2 / account_id_v2 等字段）",
+                "cookie": "在此粘贴你的米游社 Cookie（游戏签到需 cookie_token_v2，版区打卡另需 stoken）",
             }
         ],
     },
     "skland": {
         "enabled": True,
         "games": ["arknights", "endfield"],
+        "score_checkin_enabled": True,
         "accounts": [
             {
                 "name": "森空岛主号",
@@ -838,8 +1128,19 @@ CONFIG_TEMPLATE: Dict[str, Any] = {
 def load_config(config_path: Path) -> Dict[str, Any]:
     """加载配置文件，并支持通过环境变量覆盖或补充账号（适合 GitHub Actions / 青龙面板）。"""
     cfg: Dict[str, Any] = {
-        "mihoyo": {"enabled": True, "games": list(MYS_GAMES.keys()), "accounts": []},
-        "skland": {"enabled": True, "games": ["arknights", "endfield"], "accounts": []},
+        "mihoyo": {
+            "enabled": True,
+            "games": list(MYS_GAMES.keys()),
+            "bbs_signin_enabled": True,
+            "bbs_forums": ["genshin", "starrail", "zzz", "bh3", "nxx", "dby"],
+            "accounts": [],
+        },
+        "skland": {
+            "enabled": True,
+            "games": ["arknights", "endfield"],
+            "score_checkin_enabled": True,
+            "accounts": [],
+        },
         "notify": {},
     }
 
@@ -944,6 +1245,8 @@ def main() -> int:
                 account_name=name,
                 enabled_games=cfg["mihoyo"].get("games"),
                 act_id_overrides=cfg["mihoyo"].get("act_id_overrides"),
+                bbs_signin_enabled=cfg["mihoyo"].get("bbs_signin_enabled", True),
+                bbs_forums=cfg["mihoyo"].get("bbs_forums"),
             )
             all_results.extend(client.run())
 
@@ -963,6 +1266,7 @@ def main() -> int:
                 token=acc["token"],
                 account_name=name,
                 enabled_games=cfg["skland"].get("games"),
+                score_checkin_enabled=cfg["skland"].get("score_checkin_enabled", True),
             )
             all_results.extend(client.run())
 
@@ -978,8 +1282,9 @@ def main() -> int:
     logger.info("========== 签到结果汇总 ==========\n%s", report)
 
     success_cnt = sum(1 for r in all_results if r.status in ("成功", "已签到"))
-    fail_cnt = len(all_results) - success_cnt
-    title = f"每日签到完成：成功/已签 {success_cnt}，异常 {fail_cnt}"
+    skip_cnt = sum(1 for r in all_results if r.status == "跳过")
+    fail_cnt = len(all_results) - success_cnt - skip_cnt
+    title = f"每日签到完成：成功/已签 {success_cnt}，异常 {fail_cnt}" + (f"，跳过 {skip_cnt}" if skip_cnt else "")
     send_notification(cfg.get("notify", {}), title, report)
 
     return 0 if fail_cnt == 0 else 2
