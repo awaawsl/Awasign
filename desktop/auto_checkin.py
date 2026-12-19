@@ -36,7 +36,7 @@ import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 
 # =============================================================================
@@ -70,6 +70,9 @@ MYS_BINDING_URL = (
     "https://api-takumi.mihoyo.com/binding/api/getUserGameRolesByCookie"
 )
 MYS_BBS_SIGN_URL = "https://bbs-api.miyoushe.com/apihub/app/api/signIn"
+MYS_BBS_CREATE_VERIFY_URL = "https://bbs-api.miyoushe.com/misc/api/createVerification"
+MYS_BBS_VERIFY_URL = "https://bbs-api.miyoushe.com/misc/api/verifyVerification"
+MYS_DEVICE_FP_URL = "https://public-data-api.mihoyo.com/device-fp/api/getFp"
 MYS_MULTI_TOKEN_URL = (
     "https://api-takumi.mihoyo.com/auth/api/getMultiTokenByLoginTicket"
 )
@@ -349,6 +352,91 @@ def exchange_stoken_for_web_tokens(
     return cookie_token, ltoken
 
 
+def fetch_mys_device_fp(device_id: str) -> str:
+    """向米游社官方接口申请设备指纹 (x-rpc-device_fp)，显著降低 1034 风控概率。"""
+    seed_id = "".join(random.choices("0123456789abcdef", k=16))
+    seed_time = str(int(time.time() * 1000))
+    ext_fields = {
+        "proxyStatus": 0,
+        "isRoot": 0,
+        "romCapacity": "512",
+        "deviceName": "Mi 13",
+        "productName": "fuxi",
+        "romRemain": "256",
+        "hostname": "dg02-pool03-kvm87",
+        "screenSize": "1080x2400",
+        "isTablet": 0,
+        "aaid": "",
+        "model": "2211133C",
+        "brand": "Xiaomi",
+        "hardware": "qcom",
+        "deviceType": "fuxi",
+        "devId": "REL",
+        "serialNumber": "unknown",
+        "sdCapacity": "125943",
+        "buildTime": "1699000000000",
+        "buildUser": "builder",
+        "simState": "5",
+        "ramRemain": "6144",
+        "appUpdateTimeDiff": 1700000000000,
+        "deviceInfo": "Xiaomi/fuxi/fuxi:13/TKQ1.220829.002/V14.0.28.0.TMCCNXM:user/release-keys",
+        "vaid": "",
+        "buildType": "user",
+        "sdkVersion": "33",
+        "ui_mode": "UI_MODE_TYPE_NORMAL",
+        "isMockLocation": 0,
+        "cpuType": "arm64-v8a",
+        "isAirMode": 0,
+        "ringMode": 2,
+        "chargeStatus": 1,
+        "manufacturer": "Xiaomi",
+        "emulatorStatus": 0,
+        "appMemory": "512",
+        "osVersion": "13",
+        "vendor": "unknown",
+        "accelerometer": "0.0x9.8x0.0",
+        "sdRemain": "60000",
+        "buildTags": "release-keys",
+        "packageName": "com.mihoyo.hyperion",
+        "networkType": "WiFi",
+        "oaid": "",
+        "debugStatus": 1,
+        "ramCapacity": "12288",
+        "magnetometer": "20.0x-15.0x40.0",
+        "display": "TKQ1.220829.002",
+        "appInstallTimeDiff": 1695000000000,
+        "packageVersion": "2.20.2",
+        "gyroscope": "0.0x0.0x0.0",
+        "batteryStatus": 85,
+        "hasKeyboard": 0,
+        "board": "kalama",
+    }
+    payload = {
+        "seed_id": seed_id,
+        "device_id": device_id.upper(),
+        "platform": "2",
+        "seed_time": seed_time,
+        "ext_fields": json.dumps(ext_fields, separators=(",", ":")),
+        "app_name": "bbs_cn",
+        "device_fp": "38d7f4c7",
+    }
+    try:
+        resp = http_json(
+            "POST",
+            MYS_DEVICE_FP_URL,
+            headers={"User-Agent": "okhttp/4.9.3"},
+            json_body=payload,
+            retries=2,
+        )
+        if resp.get("retcode") == 0:
+            fp = str(resp.get("data", {}).get("device_fp", "")).strip()
+            if fp:
+                return fp
+    except Exception as exc:
+        logger.debug("获取米游社 device_fp 失败（将使用默认指纹）: %s", exc)
+    return "38d7f4c700000"
+
+
 class MiyousheClient:
     """米游社国服游戏自动签到客户端。"""
 
@@ -363,6 +451,7 @@ class MiyousheClient:
         bbs_signin_enabled: bool = True,
         bbs_forums: Optional[List[str]] = None,
         salt_6x: str = MYS_SALT_6X,
+        captcha_solver: Optional[Callable[[str, str, str], Optional[Dict[str, str]]]] = None,
     ) -> None:
         self.cookie = cookie.strip()
         self.account_name = account_name
@@ -377,8 +466,10 @@ class MiyousheClient:
             else ["genshin", "starrail", "zzz", "bh3", "nxx", "dby"]
         )
         self.salt_6x = salt_6x
+        self.captcha_solver = captcha_solver
         # 基于 Cookie 生成稳定 device_id，避免每次请求变化触发风控
         self.device_id = str(uuid.uuid3(uuid.NAMESPACE_URL, self.cookie))
+        self._device_fp: Optional[str] = None
 
     def generate_ds(self) -> str:
         """生成米游社网页端 DS 签名：t,r,md5(salt=...&t=...&r=...)"""
@@ -447,20 +538,81 @@ class MiyousheClient:
             parts.append(f"mid={mid}")
         return "; ".join(parts)
 
-    def _bbs_headers(self, stoken_cookie: str, body_str: str) -> Dict[str, str]:
-        return {
-            "DS": self.generate_ds2(body_str=body_str, query_str=""),
+    def _get_device_fp(self) -> str:
+        if not self._device_fp:
+            self._device_fp = fetch_mys_device_fp(self.device_id)
+        return self._device_fp
+
+    def _bbs_headers(
+        self,
+        stoken_cookie: str,
+        body_str: str = "",
+        query_str: str = "",
+        challenge: str = "",
+    ) -> Dict[str, str]:
+        headers = {
+            "DS": self.generate_ds2(body_str=body_str, query_str=query_str),
             "x-rpc-client_type": "2",
             "x-rpc-app_version": self.app_version,
             "x-rpc-sys_version": "13",
             "x-rpc-channel": "miyousheluodi",
             "x-rpc-device_id": self.device_id,
+            "x-rpc-device_fp": self._get_device_fp(),
             "x-rpc-device_name": "Xiaomi Mi 13",
             "x-rpc-device_model": "Mi 13",
             "Referer": "https://app.mihoyo.com",
             "User-Agent": "okhttp/4.9.3",
             "Cookie": stoken_cookie,
         }
+        if challenge:
+            headers["x-rpc-challenge"] = challenge
+        return headers
+
+    def _solve_bbs_1034(self, stoken_cookie: str) -> Optional[str]:
+        """调用官方 createVerification -> 交互式极验弹窗 -> verifyVerification，返回通过后的 x-rpc-challenge。"""
+        if not self.captcha_solver:
+            return None
+        try:
+            q_str = "is_high=true"
+            create_resp = http_json(
+                "GET",
+                f"{MYS_BBS_CREATE_VERIFY_URL}?{q_str}",
+                headers=self._bbs_headers(stoken_cookie, body_str="", query_str=q_str),
+            )
+            if create_resp.get("retcode") != 0:
+                logger.warning("createVerification 失败: %s", create_resp)
+                return None
+            cdata = create_resp.get("data") or {}
+            gt = str(cdata.get("gt", "")).strip()
+            challenge = str(cdata.get("challenge", "")).strip()
+            if not gt or not challenge:
+                return None
+
+            solved = self.captcha_solver(gt, challenge, self.account_name)
+            if not solved or not solved.get("geetest_validate"):
+                return None
+
+            v_body = json.dumps(
+                {
+                    "geetest_challenge": solved.get("geetest_challenge", challenge),
+                    "geetest_seccode": solved.get("geetest_seccode", f"{solved['geetest_validate']}|jordan"),
+                    "geetest_validate": solved["geetest_validate"],
+                },
+                separators=(",", ":"),
+            )
+            v_resp = http_json(
+                "POST",
+                MYS_BBS_VERIFY_URL,
+                headers=self._bbs_headers(stoken_cookie, body_str=v_body, query_str=""),
+                raw_body=v_body,
+            )
+            if v_resp.get("retcode") == 0:
+                verified_ch = str((v_resp.get("data") or {}).get("challenge", "")).strip()
+                return verified_ch or solved.get("geetest_challenge", challenge)
+            logger.warning("verifyVerification 失败: %s", v_resp)
+        except Exception as exc:
+            logger.warning("1034 验证码流程异常: %s", exc)
+        return None
 
     def run_bbs_signin(self) -> List[CheckinResult]:
         """执行米游社社区各版区打卡（获取米游币与版区经验）。"""
@@ -490,15 +642,32 @@ class MiyousheClient:
             gid = int(forum["gid"])
             body_str = json.dumps({"gids": gid}, separators=(",", ":"))
 
-            time.sleep(random.uniform(0.8, 1.6))
+            time.sleep(random.uniform(1.8, 3.2))
             try:
                 resp = http_json(
                     "POST",
                     MYS_BBS_SIGN_URL,
-                    headers=self._bbs_headers(stoken_cookie, body_str),
+                    headers=self._bbs_headers(stoken_cookie, body_str=body_str),
                     raw_body=body_str,
                 )
                 retcode = resp.get("retcode")
+                # 若触发 1034 风控且存在交互式验证码回调，弹出极验验证并携带 x-rpc-challenge 重试一次
+                if retcode == 1034 and self.captcha_solver:
+                    verified_challenge = self._solve_bbs_1034(stoken_cookie)
+                    if verified_challenge:
+                        time.sleep(random.uniform(0.6, 1.2))
+                        resp = http_json(
+                            "POST",
+                            MYS_BBS_SIGN_URL,
+                            headers=self._bbs_headers(
+                                stoken_cookie,
+                                body_str=body_str,
+                                challenge=verified_challenge,
+                            ),
+                            raw_body=body_str,
+                        )
+                        retcode = resp.get("retcode")
+
                 msg = str(resp.get("message", ""))
                 data = resp.get("data") or {}
                 if retcode == 0:
@@ -533,9 +702,10 @@ class MiyousheClient:
                             f"{forum_name}·版区打卡",
                             "米游社社区",
                             "风控/验证码",
-                            "触发验证码风控 (retcode=1034)，请手动在米游社 App 打开版区解除",
+                            "触发验证码风控 (1034) 已熔断后续版区；请关闭 VPN/代理或完成验证后重试",
                         )
                     )
+                    break
                 elif retcode == -100:
                     results.append(
                         CheckinResult(

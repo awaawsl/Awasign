@@ -25,6 +25,9 @@ object CheckinEngine {
     private const val MYS_EXCHANGE_URL = "https://passport-api.mihoyo.com/account/ma-cn-session/app/exchange"
     private const val MYS_BINDING_URL = "https://api-takumi.mihoyo.com/binding/api/getUserGameRolesByCookie"
     private const val MYS_BBS_SIGN_URL = "https://bbs-api.miyoushe.com/apihub/app/api/signIn"
+    private const val MYS_BBS_CREATE_VERIFY_URL = "https://bbs-api.miyoushe.com/misc/api/createVerification"
+    private const val MYS_BBS_VERIFY_URL = "https://bbs-api.miyoushe.com/misc/api/verifyVerification"
+    private const val MYS_DEVICE_FP_URL = "https://public-data-api.mihoyo.com/device-fp/api/getFp"
     private const val MYS_MULTI_TOKEN_URL = "https://api-takumi.mihoyo.com/auth/api/getMultiTokenByLoginTicket"
 
     private const val SKLAND_APP_CODE = "4ca99fa6b56cc2ba"
@@ -211,11 +214,91 @@ object CheckinEngine {
 
     private fun nowTime(): String = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
 
+    private fun fetchMysDeviceFp(deviceId: String): String {
+        return try {
+            val hexChars = "0123456789abcdef"
+            val seedId = (1..16).map { hexChars[Random.nextInt(hexChars.length)] }.joinToString("")
+            val seedTime = System.currentTimeMillis().toString()
+            val ext = JSONObject()
+                .put("proxyStatus", 0)
+                .put("isRoot", 0)
+                .put("romCapacity", "512")
+                .put("deviceName", "Mi 13")
+                .put("productName", "fuxi")
+                .put("romRemain", "256")
+                .put("hostname", "dg02-pool03-kvm87")
+                .put("screenSize", "1080x2400")
+                .put("isTablet", 0)
+                .put("aaid", "")
+                .put("model", "2211133C")
+                .put("brand", "Xiaomi")
+                .put("hardware", "qcom")
+                .put("deviceType", "fuxi")
+                .put("devId", "REL")
+                .put("serialNumber", "unknown")
+                .put("sdCapacity", "125943")
+                .put("buildTime", "1699000000000")
+                .put("buildUser", "builder")
+                .put("simState", "5")
+                .put("ramRemain", "6144")
+                .put("appUpdateTimeDiff", 1700000000000L)
+                .put("deviceInfo", "Xiaomi/fuxi/fuxi:13/TKQ1.220829.002/V14.0.28.0.TMCCNXM:user/release-keys")
+                .put("vaid", "")
+                .put("buildType", "user")
+                .put("sdkVersion", "33")
+                .put("ui_mode", "UI_MODE_TYPE_NORMAL")
+                .put("isMockLocation", 0)
+                .put("cpuType", "arm64-v8a")
+                .put("isAirMode", 0)
+                .put("ringMode", 2)
+                .put("chargeStatus", 1)
+                .put("manufacturer", "Xiaomi")
+                .put("emulatorStatus", 0)
+                .put("appMemory", "512")
+                .put("osVersion", "13")
+                .put("vendor", "unknown")
+                .put("accelerometer", "0.0x9.8x0.0")
+                .put("sdRemain", "60000")
+                .put("buildTags", "release-keys")
+                .put("packageName", "com.mihoyo.hyperion")
+                .put("networkType", "WiFi")
+                .put("oaid", "")
+                .put("debugStatus", 1)
+                .put("ramCapacity", "12288")
+                .put("magnetometer", "20.0x-15.0x40.0")
+                .put("display", "TKQ1.220829.002")
+                .put("appInstallTimeDiff", 1695000000000L)
+                .put("packageVersion", "2.20.2")
+                .put("gyroscope", "0.0x0.0x0.0")
+                .put("batteryStatus", 85)
+                .put("hasKeyboard", 0)
+                .put("board", "kalama")
+            val body = JSONObject()
+                .put("seed_id", seedId)
+                .put("device_id", deviceId.uppercase(Locale.US))
+                .put("platform", "2")
+                .put("seed_time", seedTime)
+                .put("ext_fields", ext.toString())
+                .put("app_name", "bbs_cn")
+                .put("device_fp", "38d7f4c7")
+                .toString()
+            val resp = httpJson("POST", MYS_DEVICE_FP_URL, mapOf("User-Agent" to "okhttp/4.9.3"), body)
+            if (resp.optInt("retcode", -1) == 0) {
+                val fp = resp.optJSONObject("data")?.optString("device_fp", "")?.trim() ?: ""
+                if (fp.isNotEmpty()) return fp
+            }
+            "38d7f4c700000"
+        } catch (_: Exception) {
+            "38d7f4c700000"
+        }
+    }
+
     fun runAll(
         target: String,
         cfg: JSONObject,
         onStep: (String) -> Unit,
-        onLog: (String) -> Unit
+        onLog: (String) -> Unit,
+        captchaSolver: ((gt: String, challenge: String, account: String) -> JSONObject?)? = null
     ): Pair<String, JSONArray> {
         val results = JSONArray()
         onLog("[${nowTime()}] 开始执行签到任务（模式：$target）")
@@ -237,7 +320,7 @@ object CheckinEngine {
                 if (cookie.isEmpty()) continue
                 onStep("正在签到米游社：$name...")
                 onLog("[${nowTime()}] [米游社] 开始签到：$name")
-                runMiyousheAccount(name, cookie, enabledGames, bbsEnabled, bbsForums, results, onLog)
+                runMiyousheAccount(name, cookie, enabledGames, bbsEnabled, bbsForums, results, onLog, captchaSolver)
             }
         }
 
@@ -327,12 +410,94 @@ object CheckinEngine {
         return if (mid.isNotEmpty()) "stuid=$uid; stoken=$stoken; mid=$mid" else "stuid=$uid; stoken=$stoken"
     }
 
+    private fun makeBbsHeaders(
+        stokenCookie: String,
+        deviceId: String,
+        deviceFp: String,
+        bodyStr: String = "",
+        queryStr: String = "",
+        challenge: String = ""
+    ): Map<String, String> {
+        val map = mutableMapOf(
+            "DS" to makeMysDs2(bodyStr, queryStr),
+            "x-rpc-client_type" to "2",
+            "x-rpc-app_version" to MYS_APP_VERSION,
+            "x-rpc-sys_version" to "13",
+            "x-rpc-channel" to "miyousheluodi",
+            "x-rpc-device_id" to deviceId,
+            "x-rpc-device_fp" to deviceFp,
+            "x-rpc-device_name" to "Xiaomi Mi 13",
+            "x-rpc-device_model" to "Mi 13",
+            "Referer" to "https://app.mihoyo.com",
+            "User-Agent" to "okhttp/4.9.3",
+            "Cookie" to stokenCookie
+        )
+        if (challenge.isNotEmpty()) map["x-rpc-challenge"] = challenge
+        return map
+    }
+
+    private fun solveBbs1034(
+        name: String,
+        stokenCookie: String,
+        deviceId: String,
+        deviceFp: String,
+        captchaSolver: ((String, String, String) -> JSONObject?)?,
+        onLog: (String) -> Unit
+    ): String? {
+        if (captchaSolver == null) return null
+        return try {
+            val qStr = "is_high=true"
+            val createResp = httpJson(
+                "GET",
+                "$MYS_BBS_CREATE_VERIFY_URL?$qStr",
+                makeBbsHeaders(stokenCookie, deviceId, deviceFp, "", qStr)
+            )
+            if (createResp.optInt("retcode", -1) != 0) {
+                onLog("[${nowTime()}] [米游社] 获取极验验证码失败: ${createResp.optString("message")}")
+                return null
+            }
+            val data = createResp.optJSONObject("data") ?: return null
+            val gt = data.optString("gt", "").trim()
+            val challenge = data.optString("challenge", "").trim()
+            if (gt.isEmpty() || challenge.isEmpty()) return null
+
+            onLog("[${nowTime()}] [米游社] 触发 1034 风控，等待完成弹窗极验验证...")
+            val solved = captchaSolver(gt, challenge, name) ?: return null
+            val validate = solved.optString("geetest_validate", "").trim()
+            if (validate.isEmpty()) return null
+            val ch = solved.optString("geetest_challenge", challenge).ifEmpty { challenge }
+            val sec = solved.optString("geetest_seccode", "$validate|jordan").ifEmpty { "$validate|jordan" }
+
+            val vBody = JSONObject()
+                .put("geetest_challenge", ch)
+                .put("geetest_seccode", sec)
+                .put("geetest_validate", validate)
+                .toString()
+            val vResp = httpJson(
+                "POST",
+                MYS_BBS_VERIFY_URL,
+                makeBbsHeaders(stokenCookie, deviceId, deviceFp, vBody, ""),
+                vBody
+            )
+            if (vResp.optInt("retcode", -1) == 0) {
+                vResp.optJSONObject("data")?.optString("challenge", "")?.trim()?.ifEmpty { ch } ?: ch
+            } else {
+                onLog("[${nowTime()}] [米游社] 极验校验未通过: ${vResp.optString("message")}")
+                null
+            }
+        } catch (e: Exception) {
+            onLog("[${nowTime()}] [米游社] 1034 验证码流程异常: ${e.message}")
+            null
+        }
+    }
+
     private fun runMiyousheBbsSign(
         name: String,
         cookie: String,
         bbsForums: Set<String>,
         out: JSONArray,
-        onLog: (String) -> Unit
+        onLog: (String) -> Unit,
+        captchaSolver: ((String, String, String) -> JSONObject?)? = null
     ) {
         if (bbsForums.isEmpty()) return
         val stokenCookie = resolveStokenCookie(cookie)
@@ -349,26 +514,32 @@ object CheckinEngine {
             return
         }
         val deviceId = UUID.nameUUIDFromBytes(cookie.toByteArray(Charsets.UTF_8)).toString()
+        val deviceFp = fetchMysDeviceFp(deviceId)
         for (forum in MYS_FORUMS) {
             if (forum.key !in bbsForums) continue
             try {
-                Thread.sleep(Random.nextLong(600, 1200))
+                Thread.sleep(Random.nextLong(1800, 3200))
                 val bodyStr = JSONObject().put("gids", forum.gid).toString()
-                val headers = mapOf(
-                    "DS" to makeMysDs2(bodyStr, ""),
-                    "x-rpc-client_type" to "2",
-                    "x-rpc-app_version" to MYS_APP_VERSION,
-                    "x-rpc-sys_version" to "13",
-                    "x-rpc-channel" to "miyousheluodi",
-                    "x-rpc-device_id" to deviceId,
-                    "x-rpc-device_name" to "Xiaomi Mi 13",
-                    "x-rpc-device_model" to "Mi 13",
-                    "Referer" to "https://app.mihoyo.com",
-                    "User-Agent" to "okhttp/4.9.3",
-                    "Cookie" to stokenCookie
+                var resp = httpJson(
+                    "POST",
+                    MYS_BBS_SIGN_URL,
+                    makeBbsHeaders(stokenCookie, deviceId, deviceFp, bodyStr),
+                    bodyStr
                 )
-                val resp = httpJson("POST", MYS_BBS_SIGN_URL, headers, bodyStr)
-                val rc = resp.optInt("retcode", -1)
+                var rc = resp.optInt("retcode", -1)
+                if (rc == 1034 && captchaSolver != null) {
+                    val verifiedCh = solveBbs1034(name, stokenCookie, deviceId, deviceFp, captchaSolver, onLog)
+                    if (verifiedCh != null) {
+                        Thread.sleep(Random.nextLong(600, 1200))
+                        resp = httpJson(
+                            "POST",
+                            MYS_BBS_SIGN_URL,
+                            makeBbsHeaders(stokenCookie, deviceId, deviceFp, bodyStr, "", verifiedCh),
+                            bodyStr
+                        )
+                        rc = resp.optInt("retcode", -1)
+                    }
+                }
                 val msg = resp.optString("message", "")
                 val pts = resp.optJSONObject("data")?.optInt("points", 0) ?: 0
                 when {
@@ -378,8 +549,18 @@ object CheckinEngine {
                     }
                     rc == 1008 || msg.contains("重复") || msg.contains("已签") || msg.contains("已打") ->
                         addResult(out, "米游社", "${forum.name}·版区打卡", name, "already", msg.ifEmpty { "今日已完成版区打卡" }, onLog)
-                    rc == 1034 ->
-                        addResult(out, "米游社", "${forum.name}·版区打卡", name, "failed", "触发验证码风控(1034)，请手动在米游社 App 打开版区解除", onLog)
+                    rc == 1034 -> {
+                        addResult(
+                            out,
+                            "米游社",
+                            "${forum.name}·版区打卡",
+                            name,
+                            "failed",
+                            "触发验证码风控(1034)已熔断后续版区；请关闭 VPN/代理或完成验证后重试",
+                            onLog
+                        )
+                        break
+                    }
                     rc == -100 -> {
                         addResult(out, "米游社", "${forum.name}·版区打卡", name, "failed", "stoken 已失效，请重新获取含 stoken 的凭据", onLog)
                         break
@@ -400,7 +581,8 @@ object CheckinEngine {
         bbsEnabled: Boolean,
         bbsForums: Set<String>,
         out: JSONArray,
-        onLog: (String) -> Unit
+        onLog: (String) -> Unit,
+        captchaSolver: ((String, String, String) -> JSONObject?)? = null
     ) {
         var activeCookie = cookie
         val initJar = parseCookieMap(activeCookie)
@@ -477,7 +659,7 @@ object CheckinEngine {
         }
 
         if (bbsEnabled) {
-            runMiyousheBbsSign(name, cookie, bbsForums, out, onLog)
+            runMiyousheBbsSign(name, cookie, bbsForums, out, onLog, captchaSolver)
         }
     }
 

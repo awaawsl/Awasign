@@ -30,7 +30,10 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 class MainActivity : AppCompatActivity() {
 
@@ -43,6 +46,35 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var lastSummary = ""
     @Volatile private var lastResults = JSONArray()
     private val logs = mutableListOf<String>()
+    private val captchaLock = Any()
+    @Volatile private var captchaPending: JSONObject? = null
+    @Volatile private var captchaLatch: CountDownLatch? = null
+    @Volatile private var captchaResult: JSONObject? = null
+
+    private fun requestCaptcha(gt: String, challenge: String, account: String): JSONObject? {
+        val cid = UUID.randomUUID().toString().replace("-", "")
+        val latch = CountDownLatch(1)
+        synchronized(captchaLock) {
+            captchaResult = null
+            captchaLatch = latch
+            captchaPending = JSONObject()
+                .put("id", cid)
+                .put("gt", gt)
+                .put("challenge", challenge)
+                .put("account", account)
+            lastStep = "触发 1034 风控，请完成极验验证..."
+        }
+        try {
+            latch.await(120, TimeUnit.SECONDS)
+        } catch (_: InterruptedException) {}
+        synchronized(captchaLock) {
+            val res = captchaResult
+            captchaPending = null
+            captchaLatch = null
+            captchaResult = null
+            return res
+        }
+    }
 
     private val configFile: File get() = File(filesDir, "config.json")
 
@@ -480,7 +512,7 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun getInitPayload(): String = JSONObject()
             .put("config", loadConfigJson())
-            .put("app_version", "1.3.7-android")
+            .put("app_version", "1.3.8-android")
             .put("runtime_info", "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · Native Kotlin")
             .put("config_path", configFile.absolutePath)
             .toString()
@@ -510,7 +542,8 @@ class MainActivity : AppCompatActivity() {
                         target,
                         cfg,
                         onStep = { lastStep = it },
-                        onLog = { synchronized(logs) { logs.add(it) } }
+                        onLog = { synchronized(logs) { logs.add(it) } },
+                        captchaSolver = ::requestCaptcha
                     )
                     lastSummary = title
                     lastResults = res
@@ -532,6 +565,7 @@ class MainActivity : AppCompatActivity() {
                 .put("summary", lastSummary)
                 .put("results", lastResults)
                 .put("logs", logArr)
+                .put("captcha", captchaPending ?: JSONObject.NULL)
                 .toString()
         }
 
@@ -550,6 +584,24 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun openLogin(platform: String, remark: String) {
             showInAppLoginDialog(platform, remark)
+        }
+
+        @JavascriptInterface
+        fun submitCaptcha(id: String, challenge: String, validate: String, seccode: String, cancelled: Boolean) {
+            synchronized(captchaLock) {
+                val pending = captchaPending
+                if (pending != null && (id.isEmpty() || pending.optString("id") == id)) {
+                    captchaResult = if (cancelled || validate.isEmpty()) {
+                        null
+                    } else {
+                        JSONObject()
+                            .put("geetest_challenge", challenge)
+                            .put("geetest_validate", validate)
+                            .put("geetest_seccode", seccode)
+                    }
+                    captchaLatch?.countDown()
+                }
+            }
         }
 
         @JavascriptInterface
