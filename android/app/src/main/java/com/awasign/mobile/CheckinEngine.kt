@@ -173,6 +173,7 @@ object CheckinEngine {
         if (uid.isEmpty() || stoken.isEmpty()) return null
         val (ct, lt) = exchangeStokenForWebTokens(uid, mid, stoken)
         if (ct.isEmpty()) return null
+        jar.remove("cookie_token")
         jar["account_id_v2"] = uid
         jar["ltuid_v2"] = uid
         jar["cookie_token_v2"] = ct
@@ -643,8 +644,22 @@ object CheckinEngine {
                             .put("uid", uid)
                             .put("lang", "zh-cn")
                             .toString()
-                        val resp = httpJson("POST", signUrl, signHeaders, payload)
-                        val code = resp.optInt("retcode", -1)
+                        var resp = httpJson("POST", signUrl, signHeaders, payload)
+                        var code = resp.optInt("retcode", -1)
+                        if (code == -100 && !refreshed) {
+                            refreshCookieWithStoken(activeCookie)?.let {
+                                activeCookie = it
+                                baseHeaders = makeBaseHeaders(activeCookie)
+                                refreshed = true
+                                onLog("[${nowTime()}] [米游社] 检测到 cookie_token_v2 过期，已用 stoken 自动刷新并重试")
+                                val retryHeaders = baseHeaders + mapOf(
+                                    "DS" to makeMysDs(),
+                                    "x-rpc-signgame" to g.signGame
+                                )
+                                resp = httpJson("POST", signUrl, retryHeaders, payload)
+                                code = resp.optInt("retcode", -1)
+                            }
+                        }
                         val msg = resp.optString("message", "")
                         when {
                             code == 0 -> addResult(out, "米游社", g.name, "$name($nick)", "ok", "签到成功", onLog)

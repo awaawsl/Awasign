@@ -3,7 +3,7 @@
   <h1>AwaSign</h1>
   <p>轻量、优雅的 <strong>米游社 & 森空岛</strong> 每日自动签到多端助手（Windows 原生桌面端 + Android 原生 App + 轻量移动端 PWA）</p>
   <p>
-    <img src="https://img.shields.io/badge/Version-v1.3.8-8ab4f8?style=flat-square" alt="Version" />
+    <img src="https://img.shields.io/badge/Version-v1.3.9-8ab4f8?style=flat-square" alt="Version" />
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Android%20%7C%20PWA-4285f4?style=flat-square" alt="Platform" />
     <img src="https://img.shields.io/badge/Core-Python%20Stdlib%20%7C%20Kotlin-9b72cb?style=flat-square" alt="Tech" />
     <img src="https://img.shields.io/badge/License-MIT-34d399?style=flat-square" alt="License" />
@@ -79,8 +79,8 @@ python3 auto_checkin.py --only skland      # 仅执行森空岛签到（含登�
 #### GitHub Actions 自动发版
 推送带 `v` 前缀的 Git 标签即可触发云端自动编译 `AwaSign_Setup.exe` 与 `AwaSign-Android.apk` 并发布到 GitHub Releases：
 ```bash
-git tag -a v1.3.8 -m "v1.3.8 release"
-git push origin v1.3.8
+git tag -a v1.3.9 -m "v1.3.9 release"
+git push origin v1.3.9
 ```
 
 ---

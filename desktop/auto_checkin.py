@@ -837,6 +837,7 @@ class MiyousheClient:
         cookie_token, ltoken = exchange_stoken_for_web_tokens(uid, mid, stoken, self.device_id)
         if not cookie_token:
             return False
+        jar.pop("cookie_token", None)
         jar["account_id_v2"] = uid
         jar["ltuid_v2"] = uid
         jar["cookie_token_v2"] = cookie_token
@@ -899,7 +900,14 @@ class MiyousheClient:
                 role_label = f"{nickname} / {region_name} / {mask_uid(uid)}"
 
                 try:
-                    info = self.get_sign_info(api_base, act_id, sign_game, region, uid)
+                    try:
+                        info = self.get_sign_info(api_base, act_id, sign_game, region, uid)
+                    except Exception as info_exc:
+                        if (not refreshed_once) and ("retcode=-100" in str(info_exc)) and self._refresh_web_cookie_from_stoken():
+                            refreshed_once = True
+                            info = self.get_sign_info(api_base, act_id, sign_game, region, uid)
+                        else:
+                            raise
                     total_days = int(info.get("total_sign_day", 0))
                     is_signed = bool(info.get("is_sign", False))
 
@@ -921,6 +929,11 @@ class MiyousheClient:
                     time.sleep(random.uniform(1.0, 2.5))
                     resp = self.do_sign(api_base, act_id, sign_game, region, uid)
                     retcode = resp.get("retcode")
+                    if retcode == -100 and (not refreshed_once) and self._refresh_web_cookie_from_stoken():
+                        refreshed_once = True
+                        time.sleep(random.uniform(0.6, 1.2))
+                        resp = self.do_sign(api_base, act_id, sign_game, region, uid)
+                        retcode = resp.get("retcode")
                     resp_data = resp.get("data") or {}
 
                     if retcode == -5003:

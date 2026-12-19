@@ -512,7 +512,7 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun getInitPayload(): String = JSONObject()
             .put("config", loadConfigJson())
-            .put("app_version", "1.3.8-android")
+            .put("app_version", "1.3.9-android")
             .put("runtime_info", "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · Native Kotlin")
             .put("config_path", configFile.absolutePath)
             .toString()
