@@ -28,7 +28,7 @@ from typing import Any, Dict, List, Optional
 
 import auto_checkin as core
 
-APP_VERSION = "1.3.9-mobile"
+APP_VERSION = "1.3.10-mobile"
 APP_DIR = Path(__file__).resolve().parent
 CONFIG_FILE = APP_DIR / "config.json"
 ICON_FILE = APP_DIR / "app_icon.png"
@@ -795,7 +795,7 @@ html[data-theme="light"] .tabbar { background: rgba(255,255,255,.9); }
       <div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <span style="font-size:20px;font-weight:700;">AwaSign</span>
-          <span id="ab-ver" style="font-size:11.5px;padding:2px 8px;border-radius:999px;background:rgba(138,180,248,.16);color:#8ab4f8;font-weight:600;">v1.3.9-mobile</span>
+          <span id="ab-ver" style="font-size:11.5px;padding:2px 8px;border-radius:999px;background:rgba(138,180,248,.16);color:#8ab4f8;font-weight:600;">v1.3.10-mobile</span>
         </div>
         <div style="font-size:12.5px;color:var(--muted);margin-top:4px;" data-i18n="ab_desc">手机端轻量 PWA · 支持添加到主屏幕全屏运行</div>
       </div>
