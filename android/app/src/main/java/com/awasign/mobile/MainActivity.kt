@@ -51,6 +51,190 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var captchaLatch: CountDownLatch? = null
     @Volatile private var captchaResult: JSONObject? = null
 
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun showGeetestDialog(cid: String, gt: String, challenge: String, account: String) {
+        mainHandler.post {
+            val dialog = Dialog(this, android.R.style.Theme_DeviceDefault_NoActionBar)
+            dialog.window?.apply {
+                setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                setBackgroundDrawableResource(android.R.color.transparent)
+            }
+
+            val root = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setBackgroundColor(Color.parseColor("#131314"))
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            }
+
+            val topBar = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setBackgroundColor(Color.parseColor("#1e1f20"))
+                setPadding(dp(14), dp(12), dp(10), dp(12))
+            }
+            val titleTv = TextView(this).apply {
+                text = "米游社 1034 安全验证（$account）"
+                setTextColor(Color.parseColor("#e3e3e3"))
+                textSize = 15f
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val closeBtn = Button(this).apply {
+                text = "跳过取消"
+                textSize = 13f
+                setTextColor(Color.parseColor("#e3e3e3"))
+                setBackgroundColor(Color.parseColor("#2d2f31"))
+                setOnClickListener {
+                    finishCaptcha(cid, null)
+                    dialog.dismiss()
+                }
+            }
+            topBar.addView(titleTv)
+            topBar.addView(closeBtn)
+
+            val gtWv = WebView(this).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    0,
+                    1f
+                )
+                setBackgroundColor(Color.parseColor("#131314"))
+                settings.javaScriptEnabled = true
+                settings.domStorageEnabled = true
+                settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                webViewClient = WebViewClient()
+                webChromeClient = WebChromeClient()
+            }
+
+            class GtJsBridge {
+                @JavascriptInterface
+                fun onSolved(ch: String, va: String, sc: String) {
+                    finishCaptcha(
+                        cid,
+                        JSONObject()
+                            .put("geetest_challenge", ch)
+                            .put("geetest_validate", va)
+                            .put("geetest_seccode", sc)
+                    )
+                    mainHandler.post { if (dialog.isShowing) dialog.dismiss() }
+                }
+
+                @JavascriptInterface
+                fun onCancel() {
+                    finishCaptcha(cid, null)
+                    mainHandler.post { if (dialog.isShowing) dialog.dismiss() }
+                }
+            }
+
+            gtWv.addJavascriptInterface(GtJsBridge(), "GtBridge")
+
+            val safeGt = JSONObject.quote(gt)
+            val safeCh = JSONObject.quote(challenge)
+            val html = """<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<style>
+  body{margin:0;background:#131314;color:#e3e3e3;font-family:sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;padding:20px;box-sizing:border-box}
+  .card{width:100%;max-width:360px;background:#1e1f20;border:1px solid rgba(255,255,255,.12);border-radius:16px;padding:20px;text-align:center}
+  .tip{font-size:13px;color:#9ca3af;line-height:1.6;margin-bottom:16px}
+  #gt-holder{min-height:52px;display:flex;align-items:center;justify-content:center}
+  #status{font-size:13px;color:#8ab4f8;margin-top:12px}
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="tip">请完成下方极验滑块或点选验证，通过后将自动继续完成版区打卡。</div>
+    <div id="gt-holder"><span style="font-size:13px;color:#9ca3af;">正在连接极验服务...</span></div>
+    <div id="status"></div>
+  </div>
+<script>
+(function(){
+  var gt = $safeGt;
+  var ch = $safeCh;
+  var statusEl = document.getElementById("status");
+  var holder = document.getElementById("gt-holder");
+  var urls = [
+    "https://static.geetest.com/static/js/gt.0.4.9.js",
+    "https://static.geetest.com/static/tools/gt.js"
+  ];
+  function loadIdx(i){
+    if(i >= urls.length){
+      holder.innerHTML = "<span style='color:#f87171;font-size:13px;'>无法加载极验脚本，请检查网络或关闭 VPN 后重试</span>";
+      return;
+    }
+    var s = document.createElement("script");
+    s.src = urls[i];
+    s.onload = function(){
+      if(typeof window.initGeetest === "function"){ startGt(); }
+      else { loadIdx(i+1); }
+    };
+    s.onerror = function(){ loadIdx(i+1); };
+    document.head.appendChild(s);
+  }
+  function startGt(){
+    statusEl.textContent = "正在弹出验证码...";
+    window.initGeetest({
+      gt: gt,
+      challenge: ch,
+      offline: false,
+      new_captcha: true,
+      https: true,
+      product: "bind",
+      width: "100%"
+    }, function(captchaObj){
+      holder.innerHTML = "<button id='retry-btn' style='padding:10px 18px;border-radius:10px;border:none;background:#4285f4;color:#fff;font-size:14px;'>点击重新弹出验证</button>";
+      document.getElementById("retry-btn").onclick = function(){ captchaObj.verify(); };
+      captchaObj.onReady(function(){
+        statusEl.textContent = "请完成验证";
+        captchaObj.verify();
+      });
+      captchaObj.onSuccess(function(){
+        var v = captchaObj.getValidate();
+        statusEl.textContent = "验证通过，正在继续签到...";
+        GtBridge.onSolved(v.geetest_challenge || ch, v.geetest_validate || "", v.geetest_seccode || "");
+      });
+      captchaObj.onClose(function(){
+        statusEl.textContent = "已关闭验证窗口，可点击上方按钮重弹或右上角跳过";
+      });
+      captchaObj.onError(function(err){
+        statusEl.style.color = "#f87171";
+        statusEl.textContent = "极验加载出错：" + (err && err.msg ? err.msg : "请检查网络/VPN");
+      });
+    });
+  }
+  loadIdx(0);
+})();
+</script>
+</body>
+</html>"""
+
+            root.addView(topBar)
+            root.addView(gtWv)
+            dialog.setContentView(root)
+            dialog.setOnDismissListener {
+                finishCaptcha(cid, null)
+                gtWv.destroy()
+            }
+            dialog.show()
+            // 使用真实 https:// 域名作为 baseUrl，彻底解决 file:// 下极验协议相对 URL 加载失败卡死问题
+            gtWv.loadDataWithBaseURL("https://webstatic.mihoyo.com/", html, "text/html", "UTF-8", null)
+        }
+    }
+
+    private fun finishCaptcha(cid: String, result: JSONObject?) {
+        synchronized(captchaLock) {
+            val pending = captchaPending
+            if (pending != null && (cid.isEmpty() || pending.optString("id") == cid)) {
+                captchaResult = result
+                captchaLatch?.countDown()
+            }
+        }
+    }
+
     private fun requestCaptcha(gt: String, challenge: String, account: String): JSONObject? {
         val cid = UUID.randomUUID().toString().replace("-", "")
         val latch = CountDownLatch(1)
@@ -64,6 +248,7 @@ class MainActivity : AppCompatActivity() {
                 .put("account", account)
             lastStep = "触发 1034 风控，请完成极验验证..."
         }
+        showGeetestDialog(cid, gt, challenge, account)
         try {
             latch.await(120, TimeUnit.SECONDS)
         } catch (_: InterruptedException) {}
@@ -512,7 +697,7 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun getInitPayload(): String = JSONObject()
             .put("config", loadConfigJson())
-            .put("app_version", "1.3.9-android")
+            .put("app_version", "1.3.10-android")
             .put("runtime_info", "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · Native Kotlin")
             .put("config_path", configFile.absolutePath)
             .toString()
@@ -565,7 +750,7 @@ class MainActivity : AppCompatActivity() {
                 .put("summary", lastSummary)
                 .put("results", lastResults)
                 .put("logs", logArr)
-                .put("captcha", captchaPending ?: JSONObject.NULL)
+                .put("captcha", JSONObject.NULL)
                 .toString()
         }
 
